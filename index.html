@@ -1995,6 +1995,11 @@ function separate(){
     }
   }
 }
+function caneBonk(u,ap){   // raise the cane, then bring it down on their head
+  var up=ap<.4?ap/.4:Math.max(0,1-(ap-.4)/.25), down=ap<.4?0:Math.min(1,(ap-.4)/.18)*(ap<.8?1:Math.max(0,1-(ap-.8)/.2));
+  u.arms[1].rotation.x=-2.9*up-.95*down; u.elbows[1].rotation.x=-.5*up-.1*down; u.arms[1].rotation.z=-.15*up;
+  u.lean.rotation.x+=-.12*up+.3*down; u.head.rotation.x+=-.1*up+.12*down;
+}
 function eyeAnim(f,u,ap){
   var ey=u.pose==='stun'||f.hitstun>0?.16:(ap>=0?.72:(f.hp<f.maxHp*.35?.8:1)); if((tAnim+u.seed*3)%3.3<.11) ey=.1;
   u.eyes.forEach(function(e){ e.scale.y+=(ey-e.scale.y)*.45; });
@@ -2045,6 +2050,8 @@ function visualFighter(f,dt){
   if(f.held){ var hd=ITEMS[f.held.id].hold; if(hd==='front'){ u.arms[0].rotation.x=u.arms[1].rotation.x=-1.25; u.elbows[0].rotation.x=u.elbows[1].rotation.x=-.2; } if(hd==='feet') u.inner.position.y+=.14; }
   if(f.sprayN>0) u.arms[1].rotation.x=-1.5;
   if(u.eyes) eyeAnim(f,u,ap);
+  if(u.parts&&u.parts.ext1) u.parts.ext1.forEach(function(g){ g.visible=!f.held; });
+  if(f.type==='jiji'&&!f.held&&ap>=0&&u.parts) caneBonk(u,ap);
   if(f.type==='alien') alienAnim(f,u,ap,mv);
   if(f.dodgeT>0&&f.C.slide){ u.inner.rotation.y=0; u.inner.rotation.x=-1.35; u.inner.position.y=.35; }
   else if(f.dodgeT>0&&f.C.ghost) u.inner.rotation.y=0;
