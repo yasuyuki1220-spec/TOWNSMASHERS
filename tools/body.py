@@ -14,7 +14,7 @@ MB_K = .555        # metaball surface radius / element radius (threshold .6, sti
 class Body:
     def __init__(self, name):
         bpy.ops.wm.read_factory_settings(use_empty=True)
-        self.name = name; self.J = {}; self.order = []; self.ends = {}; self.pieces = []; self.rigid = []; self.pivots = {}
+        self.name = name; self.J = {}; self.order = []; self.ends = {}; self.pieces = []; self.rigid = []; self.pivots = {}; self.springs = []
     # ---------------- skeleton ----------------
     def joint(self, n, par, p, end=None):
         self.J[n] = dict(n=n, par=par, p=tuple(p)); self.order.append(n)
@@ -43,6 +43,9 @@ class Body:
     def taper(self, P, a, b, r0, r1, n=4):
         a = Vector(a); b = Vector(b)
         for i in range(n): t0, t1 = i / n, (i + 1) / n; self.capsule(P, a.lerp(b, t0), a.lerp(b, t1), r0 + (r1 - r0) * (i + .5) / n)
+    def spring(self, n, par, p, end, stiff=.12, damp=.82, grav=.004):
+        """A dangling joint simulated at runtime (hem, cuff...). Cloth near it is partly skinned to it."""
+        self.joint(n, par, p, end); self.springs.append(dict(n=n, tail=[round(c, 4) for c in end], k=stiff, d=damp, g=grav))
     def surface(self, P):
         """BVH of a metaball piece's real surface (same smoothing as the export), in game coordinates."""
         dg = bpy.context.evaluated_depsgraph_get(); src = P['ob'].evaluated_get(dg).to_mesh()
@@ -102,8 +105,23 @@ class Body:
         def from_body(pv):
             _, i, _ = kd.find(pv); return SI[i * 4:i * 4 + 4], SW[i * 4:i * 4 + 4]
         CA = [[], [], [], [], [], []]; cl_bvh = []
+        def mixed(mixf):
+            def f(pv):
+                si, sw = from_body(pv); w = {}
+                for i, x in zip(si, sw): w[i] = w.get(i, 0) + x / 255
+                extra = mixf(pv) if mixf else []
+                tot = sum(a for _, a in extra)
+                if tot > 0:
+                    keep = max(0, 1 - tot)
+                    w = {i: x * keep for i, x in w.items()}
+                    for jn, a in extra: w[idx[jn]] = w.get(idx[jn], 0) + a
+                top = sorted(w.items(), key=lambda kv: -kv[1])[:4]; t = sum(x for _, x in top) or 1
+                q = [round(x / t * 255) for _, x in top]; q[0] += 255 - sum(q)
+                while len(top) < 4: top.append((0, 0)); q.append(0)
+                return [i for i, _ in top], q
+            return f
         for pc in cloth:
-            vs, ns, tris = self.geom(pc, dg); emit(CA, vs, ns, tris, pc['col'], from_body)
+            vs, ns, tris = self.geom(pc, dg); emit(CA, vs, ns, tris, pc['col'], mixed(pc.get('mix')))
             if pc['kind'] == 'mb': cl_bvh.append(BVHTree.FromPolygons([Vector(v) for v in vs], tris))
         # body triangles fully hidden under the clothes are dropped from the dressed index list
         hidden = [False] * nb
@@ -124,7 +142,7 @@ class Body:
         out = dict(type='skin', s=S, joints=[dict(n=n, par=self.J[n]['par'], p=[round(c, 4) for c in self.J[n]['p']]) for n in self.order],
                    skin=dict(p=b64('h', [round(c / S * 32767) for c in P_]), n=b64('b', [round(max(-1, min(1, c)) * 127) for c in N_]), c=b64('B', C_), i=b64('H', I_ if CA[0] else I0), i0=b64('H', I0), si=b64('B', SI), sw=b64('B', SW)),
                    cloth=None if not CA[0] else dict(p=b64('h', [round(c / S * 32767) for c in CA[0]]), n=b64('b', [round(max(-1, min(1, c)) * 127) for c in CA[1]]), c=b64('B', CA[2]), i=b64('H', CA[3]), si=b64('B', CA[4]), sw=b64('B', CA[5])),
-                   parts={}, att={}, pos={})
+                   parts={}, att={}, pos={}, springs=self.springs)
         for r in self.rigid:   # rigid parts: positions relative to their joint (eyes and lids pivot on the eye centre)
             jp = self.J[r['joint']]['p']; vs, fs = r['shape']; key = r['name']
             if key in self.pivots: piv = self.pivots[key]; out['pos'][key] = [round(piv[k] - jp[k], 4) for k in range(3)]; jp = piv
@@ -358,24 +376,62 @@ def jiji_clothes(b):
     Sh = b.metaball([], SHIRT, res=.016, cloth=True)
     b.ellip(Sh, (0, 1.245, -.012), (.182, .138, .128)); b.ellip(Sh, (0, 1.2, .07), (.14, .088, .07)); b.capsule(Sh, (0, 1.33, -.012), (0, 1.405, -.008), .066)
     for s in (-1, 1): b.ellip(Sh, (s * .09, 1.365, -.02), (.093, .05, .068)); b.ellip(Sh, (s * .085, 1.27, .06), (.083, .068, .048))
-    # cardigan
-    Cd = b.metaball([], CARD, res=.016, cloth=True)
-    b.ellip(Cd, (0, 1.03, .048), (.182, .164, .196)); b.ellip(Cd, (0, 1.1, -.03), (.172, .144, .124)); b.ellip(Cd, (0, 1.245, -.012), (.194, .152, .14))
-    b.ellip(Cd, (0, 1.2, .07), (.152, .1, .082)); b.ellip(Cd, (0, .9, 0), (.186, .075, .162))
+    # spring joints for the loose parts
+    for n, d in (('hemF', (0, 0, 1)), ('hemB', (0, 0, -1)), ('hemL', (-1, 0, 0)), ('hemR', (1, 0, 0))):
+        rx = .2 if d[0] else .2; rz = .21 if d[2] > 0 else .15
+        b.spring(n, 'spine1', (d[0] * rx * .8, 1.02, d[2] * rz * .8), (d[0] * (rx + .025), .8, d[2] * (rz + .03)), .2, .8, .002)
+    for L in 'LR':
+        e, w = J('farm' + L), J('hand' + L); b.spring('cuff' + L, 'farm' + L, tuple(e.lerp(w, .45)), tuple(e.lerp(w, 1.0) + Vector((0, -.01, .005))), .3, .75, .001)
+        k, a = J('shin' + L), J('foot' + L); b.spring('pant' + L, 'shin' + L, tuple(k.lerp(a, .3)), tuple(a + Vector((0, .05, .01))), .35, .7, .001)
+    def near_arm(pv):
+        for L in 'LR':
+            for a0, a1 in ((J('uparm' + L), J('farm' + L)), (J('farm' + L), J('hand' + L))):
+                ax = a1 - a0; tt = max(0, min(1, (pv - a0).dot(ax) / ax.length_squared))
+                if (pv - (a0 + ax * tt)).length < .1: return True
+        return False
+    def hem_mix(pv):
+        if pv.y > 1.0 or near_arm(pv): return []
+        amt = min(1, (1.0 - pv.y) / .17) ** 1.4 * .6; ang = math.atan2(pv.x, pv.z)
+        ws = [('hemF', max(0, math.cos(ang))), ('hemB', max(0, -math.cos(ang))), ('hemR', max(0, math.sin(ang))), ('hemL', max(0, -math.sin(ang)))]
+        t = sum(w for _, w in ws); out = [(n, w / t * amt) for n, w in ws if w > .01]
+        for L in 'LR':   # sleeve ends
+            e, w = J('farm' + L), J('hand' + L); ax = w - e; tt = (pv - e).dot(ax) / ax.length_squared
+            if tt > .3 and (pv - (e + ax * max(0, min(1, tt)))).length < .09: return [('cuff' + L, min(1, (tt - .3) / .55) * .45)]
+        return out
+    def sleeve_mix(pv):
+        for L in 'LR':
+            e, w = J('farm' + L), J('hand' + L); ax = w - e; tt = (pv - e).dot(ax) / ax.length_squared
+            if tt > .3 and (pv - (e + ax * max(0, min(1, tt)))).length < .09: return [('cuff' + L, min(1, (tt - .3) / .55) * .45)]
+        return hem_mix(pv)
+    def pant_mix(pv):
+        for L in 'LR':
+            k, a = J('shin' + L), J('foot' + L); ax = a - k; tt = (pv - k).dot(ax) / ax.length_squared
+            if tt > .2 and (pv - (k + ax * max(0, min(1, tt)))).length < .12: return [('pant' + L, min(1, (tt - .2) / .7) * .35)]
+        return []
+    # cardigan: a looser cut that hangs off the belly and flares at the hem
+    Cd = b.metaball([], CARD, res=.016, cloth=True); Cd['mix'] = sleeve_mix
+    b.ellip(Cd, (0, 1.03, .052), (.19, .17, .205)); b.ellip(Cd, (0, 1.1, -.03), (.18, .15, .13)); b.ellip(Cd, (0, 1.245, -.012), (.198, .155, .145))
+    b.ellip(Cd, (0, 1.2, .07), (.156, .104, .086)); b.ellip(Cd, (0, .89, .012), (.2, .08, .19))
+    for s in (-1, 1):   # creases: folds at the waist and under the belly
+        b.capsule(Cd, (s * .19, .97, -.02), (s * .12, .95, .17), .006, neg=True, st=3); b.capsule(Cd, (s * .17, .9, -.05), (s * .18, .88, .12), .005, neg=True, st=3)
     for s in (-1, 1):
         b.ellip(Cd, (s * .09, 1.36, -.02), (.1, .052, .074)); b.ellip(Cd, (s * .085, 1.27, .06), (.095, .08, .06)); b.ball(Cd, (s * .188, 1.33, -.02), .084); b.ball(Cd, (s * .066, .88, -.06), .092)
     cuffs = []
     for L in 'LR':
         a, e, w = J('uparm' + L), J('farm' + L), J('hand' + L); we = e.lerp(w, .86)
-        b.taper(Cd, a, e, .066, .058, 3); b.ellip(Cd, a.lerp(e, .45), (.066, .09, .068)); b.ball(Cd, e, .058); b.taper(Cd, e, we, .058, .049, 3); cuffs.append((we, (w - e).normalized()))
+        b.taper(Cd, a, e, .07, .062, 3); b.ellip(Cd, a.lerp(e, .45), (.07, .095, .072)); b.ball(Cd, e, .062); b.taper(Cd, e, we, .062, .056, 3); cuffs.append((we, (w - e).normalized()))
+        for k in range(3):   # bunching folds at the inner elbow and along the forearm
+            c = e.lerp(we, .15 + k * .25); b.capsule(Cd, tuple(c + Vector((0, .0, .055))), tuple(c + Vector((s * .03 if False else 0, -.02, .03))), .006, neg=True, st=3)
     b.capsule(Cd, (0, 1.3, -.012), (0, 1.52, 0), .074, neg=True, st=3)                 # neck opening
     b.capsule(Cd, (0, 1.37, .11), (0, 1.15, .175), .034, neg=True, st=3)                # V-neck
     # trousers
-    Tr = b.metaball([], PANTS, res=.016, cloth=True)
+    Tr = b.metaball([], PANTS, res=.016, cloth=True); Tr['mix'] = pant_mix
     b.ellip(Tr, (0, .96, 0), (.184, .1, .142))
     for L, s in (('L', -1), ('R', 1)):
         th, kn, an = J('thigh' + L), J('shin' + L), J('foot' + L); hem = an + Vector((0, .055, .005))
-        b.ball(Tr, (s * .066, .87, -.06), .1); b.taper(Tr, th + Vector((0, .04, 0)), kn, .1, .077, 4); b.ball(Tr, kn, .074); b.taper(Tr, kn, hem, .072, .064, 4)
+        b.ball(Tr, (s * .066, .87, -.06), .1); b.taper(Tr, th + Vector((0, .04, 0)), kn, .104, .082, 4); b.ball(Tr, kn, .08); b.taper(Tr, kn, hem, .078, .072, 4)
+        for k in range(4): c = kn.lerp(hem, .7 + k * .08); b.capsule(Tr, tuple(c + Vector((-.08, 0, 0))), tuple(c + Vector((.08, -.012, .0))), .005, neg=True, st=3)   # ankle bunching
+        b.capsule(Tr, tuple(kn + Vector((-.07, .03, -.06))), tuple(kn + Vector((.07, .03, -.06))), .006, neg=True, st=3)   # back of the knee
     b.capsule(Tr, (0, .8, .0), (0, .05, .0), .03, neg=True, st=3)                    # keep the legs apart below the crotch
     # shoes and soles
     Sho = b.metaball([], SHOE, res=.011, cloth=True); Sol = b.metaball([], SOLE, res=.011, cloth=True)
