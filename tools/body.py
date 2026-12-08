@@ -2,6 +2,7 @@
 #   python3 tools/body.py <name> <out.js|-> [preview_prefix]
 import bpy, bmesh, math, json, base64, struct, sys, os
 from mathutils import Vector, Matrix
+from mathutils.bvhtree import BVHTree
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from bl_lib import cap, ell, chain, tor, RY, RZ   # (importing bl_lib resets the scene, so do it first)
 PI = math.pi
@@ -41,6 +42,13 @@ class Body:
     def taper(self, P, a, b, r0, r1, n=4):
         a = Vector(a); b = Vector(b)
         for i in range(n): t0, t1 = i / n, (i + 1) / n; self.capsule(P, a.lerp(b, t0), a.lerp(b, t1), r0 + (r1 - r0) * (i + .5) / n)
+    def surface(self, P):
+        """BVH of a metaball piece's real surface (same smoothing as the export), in game coordinates."""
+        dg = bpy.context.evaluated_depsgraph_get(); src = P['ob'].evaluated_get(dg).to_mesh()
+        bm = bmesh.new(); bm.from_mesh(src); bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-5)
+        for _ in range(4): bmesh.ops.smooth_vert(bm, verts=bm.verts, factor=.5, use_axis_x=True, use_axis_y=True, use_axis_z=True)
+        vs = [Vector(b2g(v.co)) for v in bm.verts]; fs = [[v.index for v in f.verts] for f in bm.faces]; bm.free()
+        return BVHTree.FromPolygons(vs, fs)
     def mesh(self, allowed, col, verts, faces):
         self.pieces.append(dict(kind='mesh', verts=verts, faces=faces, allowed=allowed, col=col))
     def part(self, joint, col, shape, name=None):   # rigid piece riding on a joint (face, hair...)
@@ -133,7 +141,7 @@ def human(name, H=1.0, skin=0xf0c4a0, under=0x4a5260, belly=1.0, hunch=.0, head=
     b.ellip(T, hc, (.152 * hk, .168 * hk, .158 * hk)); b.ellip(T, (0, hc[1] - .075 * hk, hc[2] + .045 * hk), (.118 * hk, .085 * hk, .1 * hk))
     b.ball(T, (0, hc[1] - .01 * hk, hc[2] + .16 * hk), .033 * hk)
     for s in (-1, 1): b.ellip(T, (s * .153 * hk, hc[1], hc[2] - .01 * hk), (.02 * hk, .045 * hk, .03 * hk))
-    b.hc = hc; b.hk = hk
+    b.hc = hc; b.hk = hk; b.trunk = T
     for s, L in ((-1, 'L'), (1, 'R')):
         P = lambda n: b.J[n + L]['p']
         A = b.metaball(['clav' + L, 'uparm' + L, 'farm' + L, 'hand' + L], skin)
@@ -150,19 +158,94 @@ def human(name, H=1.0, skin=0xf0c4a0, under=0x4a5260, belly=1.0, hunch=.0, head=
         b.ellip(G, (s * .1 * k, .045 * k, .045 * k), (.046 * k, .036 * k, .1 * k)); b.ball(G, (s * .1 * k, .045 * k, -.025 * k), .036 * k); b.ellip(G, (s * .1 * k, .028 * k, .145 * k), (.045 * k, .024 * k, .05 * k))
     return b
 
+# ---------------- hair: thousands of thin tapered strands ----------------
+import random
+def strands_mesh(lines, r0):
+    """lines: list of point lists. Each strand is a 3-sided tube that tapers to a point."""
+    V, F = [], []
+    for pts in lines:
+        pts = [Vector(p) for p in pts]; n = len(pts); base = len(V)
+        for i in range(n - 1):
+            t = (pts[min(i + 1, n - 1)] - pts[max(i - 1, 0)]).normalized()
+            a = t.cross(Vector((0, 1, 0))) if abs(t.y) < .9 else t.cross(Vector((1, 0, 0))); a.normalize(); c = t.cross(a)
+            r = r0 * (1 - i / (n - 1) * .85)
+            for k in range(3):
+                ang = 2 * PI * k / 3; V.append(tuple(pts[i] + (a * math.cos(ang) + c * math.sin(ang)) * r))
+        V.append(tuple(pts[-1])); tip = len(V) - 1
+        for i in range(n - 2):
+            for k in range(3):
+                k2 = (k + 1) % 3; F.append((base + i * 3 + k, base + i * 3 + k2, base + (i + 1) * 3 + k2, base + (i + 1) * 3 + k))
+        for k in range(3): F.append((base + (n - 2) * 3 + k, base + (n - 2) * 3 + (k + 1) % 3, tip))
+    return V, F
+
+def grow(root, d, L, surf, steps=5, gravity=.35, curl=Vector((0, 0, 0)), R=None):
+    """Grow a strand from root in direction d, bending with gravity, kept outside the surface (surf(p) -> pushed point)."""
+    p = Vector(root); d = Vector(d).normalized(); out = [tuple(p)]
+    for i in range(steps):
+        d = (d + Vector((0, -gravity / steps, 0)) + curl / steps + (Vector((R.uniform(-1, 1), R.uniform(-1, 1), R.uniform(-1, 1))) * .12 if R else Vector())).normalized()
+        p = surf(p + d * L / steps); out.append(tuple(p))
+    return out
+
 def jiji_body():
     b = human('jiji_body', 1.0, skin=0xf0c4a0, under=0x5a6470, belly=1.4, head=1.25)
-    hc, hk = b.hc, b.hk; HAIR = 0xf6f5ef
+    hc, hk = b.hc, b.hk; R = random.Random(7); C = Vector(hc)
     E = lambda x, y, z: (x * hk, hc[1] + y * hk, hc[2] + z * hk)
+    bvh = b.surface(b.trunk)
+    def near(p):
+        loc, n, _, _ = bvh.find_nearest(Vector(p)); n = Vector(n)
+        if n.dot(loc - C) < 0: n = -n
+        return loc, n
+    def keep(pad):
+        def f(p):
+            loc, n = near(p); h = (p - loc).dot(n)
+            return p if h >= pad else p + n * (pad - h)
+        return f
+    def front(x, y):
+        hit = bvh.ray_cast(Vector((x, y, hc[2] + 1)), Vector((0, 0, -1)))
+        return None if hit[0] is None else (Vector(hit[0]), near(hit[0])[1])
+    SH = (0xf7f6f0, 0xeceae2, 0xdcd9d0, 0xc6c2b8)
+    buckets = {c: [] for c in SH}
+    def put(line): buckets[R.choice(SH[:3] if R.random() < .85 else SH)].append(line)
+    RAD = Vector((.152 * hk, .168 * hk, .158 * hk))
+    # fringe: back and sides, lying on the scalp, bald on top
+    for i in range(2600):
+        az = math.radians(R.uniform(60, 300)); el = R.uniform(-.45, .22) + .1 * math.cos(az)
+        d0 = Vector((math.cos(el) * math.sin(az) * RAD.x, math.sin(el) * RAD.y, math.cos(el) * math.cos(az) * RAD.z))
+        loc, n = near(C + d0); root = loc + n * .0015
+        down = (Vector((0, -1, 0)) - n * n.dot(Vector((0, -1, 0)))).normalized(); back = (Vector((0, 0, -1)) - n * n.dot(Vector((0, 0, -1))))
+        d = (down + back * .25 + n * R.uniform(.12, .3)).normalized()
+        L = R.uniform(.03, .058) * hk * (1.2 if el < -.15 else 1)
+        put(grow(root, d, L, keep(.002 + R.uniform(0, .004)), 5, .35, n * .15, R))
+    for i in range(45):      # a few wispy flyaways on the crown
+        az = math.radians(R.uniform(0, 360)); el = R.uniform(.6, 1.25)
+        loc, n = near(C + Vector((math.cos(el) * math.sin(az) * RAD.x, math.sin(el) * RAD.y, math.cos(el) * math.cos(az) * RAD.z)))
+        put(grow(loc + n * .001, n * .3 + Vector((R.uniform(-.8, .8), -.2, R.uniform(-.8, .8))), R.uniform(.012, .022) * hk, keep(.0015), 4, .5, Vector(), R))
+    # bushy brows, drooping at the outer ends
+    for s in (-1, 1):
+        for i in range(240):
+            t = R.random(); x = s * (.02 + t * .088) * hk; y = hc[1] + (.064 + .016 * math.sin(t * PI * .9) - .022 * t * t + R.uniform(-.007, .007)) * hk
+            h = front(x, y)
+            if not h: continue
+            loc, n = h; side = Vector((s, 0, 0)); side = (side - n * n.dot(side)).normalized(); up = (Vector((0, 1, 0)) - n * n.dot(Vector((0, 1, 0)))).normalized()
+            d = (side * (.7 + t * .5) + up * (.5 - t * 1.0) + n * .35).normalized()
+            put(grow(loc + n * .001, d, R.uniform(.018, .034) * hk * (1 + t * .5), keep(.002), 4, .2 + t * .45, side * .2, R))
+    # walrus moustache under the nose
+    for i in range(1100):
+        t = R.uniform(-1, 1); x = t * .07 * hk; y = hc[1] + (-.03 - R.random() * .022 + .008 * (1 - abs(t))) * hk
+        h = front(x, y)
+        if not h: continue
+        loc, n = h; side = Vector((1 if t > 0 else -1, 0, 0))
+        d = (Vector((0, -1, 0)) + side * abs(t) * .7 + n * .45).normalized()
+        L = (.042 + .04 * abs(t) ** 1.4) * hk * R.uniform(.85, 1.1)
+        put(grow(loc + n * .002, d, L, keep(.004), 6, .55 + .4 * abs(t), side * .1 + n * .1, R))
+    for c, lines in buckets.items():
+        if lines: b.part('head', c, strands_mesh(lines, .0017 * hk), 'hair')
     for s, nm in ((-1, 'eyeL'), (1, 'eyeR')):
-        b.part('head', 0x15151c, ell(E(s * .055, .025, .145), (.017 * hk, .022 * hk, .01 * hk), 12, 8, RY(s * .4)), nm)
-        b.part('head', (0xffffff, 'b', 1.0), ell(E(s * .05, .033, .153), (.006 * hk, .006 * hk, .004 * hk), 6, 4), nm)
-        b.part('head', HAIR, ell(E(s * .06, .068, .14), (.05 * hk, .02 * hk, .025 * hk), 10, 6, RY(s * .45) @ RZ(-s * .3)))
-        b.part('head', HAIR, ell(E(s * .05, -.06, .155), (.058 * hk, .028 * hk, .03 * hk), 10, 6, RY(s * .35) @ RZ(s * .35)))
-    b.part('head', 0xe8a484, ell(E(0, -.005, .17), (.032 * hk, .03 * hk, .03 * hk), 10, 6))
-    for row, (y, R) in enumerate(((.0, .15), (-.05, .14))):
-        pts = [E(math.cos(t) * R, y + .01 * math.sin(i * 2.1), -math.sin(t) * R * 1.03 - .005) for i, t in enumerate([math.radians(-25 + j * 230 / 14) for j in range(15)])]
-        for a, e in zip(pts, pts[1:]): b.part('head', HAIR, cap(a, e, .042 * hk, .042 * hk, 8, 2))
+        h = front(s * .055 * hk, hc[1] + .025 * hk); z = h[0].z - .004 if h else hc[2] + .145 * hk
+        b.part('head', 0x15151c, ell((s * .055 * hk, hc[1] + .025 * hk, z), (.017 * hk, .022 * hk, .01 * hk), 12, 8, RY(s * .4)), nm)
+        b.part('head', (0xffffff, 'b', 1.0), ell((s * .05 * hk, hc[1] + .033 * hk, z + .009), (.006 * hk, .006 * hk, .004 * hk), 6, 4), nm)
+    h = front(0, hc[1] - .005 * hk); nz = h[0].z if h else hc[2] + .17 * hk
+    b.part('head', 0xe8a484, ell((0, hc[1] - .005 * hk, nz + .005), (.032 * hk, .03 * hk, .03 * hk), 10, 6))
     return b
 
 def preview(b, prefix):
