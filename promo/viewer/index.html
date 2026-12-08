@@ -105,7 +105,25 @@ function buildSkin(key){
   if(D.cloth){ cmat=new THREE.MeshLambertMaterial({vertexColors:true,skinning:true}); cloth=new THREE.SkinnedMesh(skinGeo(D.cloth),cmat); cloth.castShadow=true; cloth.frustumCulled=false; body.add(cloth); outer.updateMatrixWorld(true); cloth.bind(skel,cloth.matrixWorld); }
   var u={cloth:cloth,cmat:cmat,idxDressed:idxDressed,idxAll:idxAll,inner:inner,body:body,lean:by.spine1,upper:by.chest,head:by.head,legs:[by.thighL,by.thighR],knees:[by.shinL,by.shinR],arms:[by.uparmL,by.uparmR],elbows:[by.farmL,by.farmR],eyes:[],parts:{},J:{hunch:.24},key:key,skin:true,by:by,mesh:mesh,mat:mat};
   Object.keys(D.att).forEach(function(pn){ D.att[pn].forEach(function(jn){ var gp=part(D,pn); if(D.pos&&D.pos[pn]) gp.position.fromArray(D.pos[pn]); by[jn].add(gp); (u.parts[pn]=u.parts[pn]||[]).push(gp); if(pn==='eyeL'||pn==='eyeR') u.eyes.push(gp); }); });
+  u.springs=(D.springs||[]).map(function(sp){ var bo=by[sp.n], jp=bo.userData.p, tl=new THREE.Vector3(sp.tail[0]-jp[0],sp.tail[1]-jp[1],sp.tail[2]-jp[2]);
+    return {b:bo,tl:tl,len:tl.length(),dir:tl.clone().normalize(),k:sp.k,d:sp.d,g:sp.g,p:null,q:null}; });
   outer.userData=u; return outer;
+}
+var _v1=new THREE.Vector3(), _v2=new THREE.Vector3(), _v3=new THREE.Vector3(), _q1=new THREE.Quaternion(), _q2=new THREE.Quaternion();
+function stepSprings(root,u,dt){   // loose cloth: each spring joint's tip lags behind, swings and settles under gravity
+  if(!u.springs||!u.springs.length) return;
+  u.springs.forEach(function(s){ s.b.quaternion.set(0,0,0,1); });
+  root.updateMatrixWorld(true);
+  var f=Math.min(2,dt*60);
+  u.springs.forEach(function(s){
+    var o=s.b.getWorldPosition(_v1), rest=s.b.localToWorld(_v2.copy(s.tl));
+    if(!s.p){ s.p=rest.clone(); s.q=rest.clone(); }
+    _v3.copy(s.p).sub(s.q).multiplyScalar(Math.pow(s.d,f)); s.q.copy(s.p);
+    s.p.add(_v3).add(rest.sub(s.p).multiplyScalar(1-Math.pow(1-s.k,f))); s.p.y-=s.g*f;
+    var d=_v3.copy(s.p).sub(o); d.setLength(s.len); s.p.copy(o).add(d);
+    s.b.getWorldQuaternion(_q1).invert(); d.normalize().applyQuaternion(_q1);
+    s.b.quaternion.setFromUnitVectors(s.dir,d);
+  });
 }
 function build(key){
   if(typeof BODY!=='undefined'&&BODY[key]) return buildSkin(key);
@@ -138,12 +156,12 @@ function seg(id,items,on,cb){ var el=document.getElementById(id); items.forEach(
   b.onclick=function(){ [].forEach.call(el.children,function(x){ x.setAttribute('aria-pressed','false'); }); b.setAttribute('aria-pressed','true'); cb(it[0]); }; el.appendChild(b); }); }
 seg('bones',[['off','かくす'],['on','骨を表示']],'off',function(v){ showBones=v==='on'; applyBones(); });
 var dressed=true; seg('dress',[['on','着る'],['off','脱ぐ']],'on',function(v){ dressed=v==='on'; applyBones(); });
-seg('poses',[['idle','立ち'],['walk','歩き'],['attack','攻撃'],['hands','指']],'idle',function(v){ pose=v; t0=performance.now(); });
+seg('poses',[['idle','立ち'],['walk','歩き'],['twirl','振り向き'],['attack','攻撃'],['hands','指']],'idle',function(v){ pose=v; t0=performance.now(); });
 seg('spin',[['on','自動'],['off','止める']],'on',function(v){ auto=v==='on'; });
 var face=false; seg('camsel',[['body','全身'],['face','顔アップ']],'body',function(v){ face=v==='face'; });
 
 function animate(u,t){
-  var J=u.J, hunch=J.hunch||.1, mv=pose==='walk'?1:0, g=t*7.5, s=Math.sin(g)*mv;
+  var J=u.J, hunch=J.hunch||.1, mv=(pose==='walk'||pose==='twirl')?1:0, g=t*7.5, s=Math.sin(g)*mv;
   u.legs[0].rotation.x=s*.6; u.legs[1].rotation.x=-s*.6; u.knees[0].rotation.x=Math.max(0,Math.sin(g+1.4))*.8*mv; u.knees[1].rotation.x=Math.max(0,-Math.sin(g+1.4))*.8*mv;
   u.arms[0].rotation.set(-s*.5,0,-.07); u.arms[1].rotation.set(s*.5,0,.07); u.elbows[0].rotation.x=-.2; u.elbows[1].rotation.x=-.2;
   if(!mv){ u.arms[0].rotation.x=.25; u.elbows[0].rotation.x=-.45; }
@@ -195,7 +213,7 @@ function loop(now){
   var hb=cur&&cur.userData.head, hp=new THREE.Vector3(0,1.6,0); if(hb){ hb.getWorldPosition(hp); hp.y+=.16; }
   cf+=((face?1:0)-cf)*Math.min(1,dt*6); var ty=.95+(hp.y-.95)*cf, tz=hp.z*cf, dd=dist*(1-cf)+1.15*cf;
   cam.position.set(Math.sin(yaw)*dd*Math.cos(pitch),ty+Math.sin(pitch)*dd,tz+Math.cos(yaw)*dd*Math.cos(pitch)); cam.lookAt(0,ty,tz);
-  if(cur) animate(cur.userData,(now-t0)/1000);
+  if(cur){ var tt=(now-t0)/1000; animate(cur.userData,tt); cur.rotation.y=pose==='twirl'?Math.sin(tt*2.6)*1.3:0; stepSprings(cur,cur.userData,dt); }
   R.render(scene,cam);
 }
 resize(); show(typeof BODY!=='undefined'?'jiji_body':'jiji'); requestAnimationFrame(loop);
