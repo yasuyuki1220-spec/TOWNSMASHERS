@@ -61,6 +61,7 @@ button .new{position:absolute;top:-6px;right:-4px;background:var(--accent);color
     <div><h2>キャラクター</h2><div class="grid" id="list"></div></div>
     <div><h2>ポーズ</h2><div class="row" id="poses"></div></div>
     <div><h2>回転</h2><div class="row" id="spin"></div></div>
+    <div><h2>カメラ</h2><div class="row" id="camsel"></div></div>
     <div id="boneBox"><h2>骨格（素体のみ）</h2><div class="row" id="bones"></div></div>
   </aside>
 </main>
@@ -133,6 +134,7 @@ function seg(id,items,on,cb){ var el=document.getElementById(id); items.forEach(
 seg('bones',[['off','かくす'],['on','骨を表示']],'off',function(v){ showBones=v==='on'; applyBones(); });
 seg('poses',[['idle','立ち'],['walk','歩き'],['attack','攻撃'],['hands','指']],'idle',function(v){ pose=v; t0=performance.now(); });
 seg('spin',[['on','自動'],['off','止める']],'on',function(v){ auto=v==='on'; });
+var face=false; seg('camsel',[['body','全身'],['face','顔アップ']],'body',function(v){ face=v==='face'; });
 
 function animate(u,t){
   var J=u.J, hunch=J.hunch||.1, mv=pose==='walk'?1:0, g=t*7.5, s=Math.sin(g)*mv;
@@ -176,11 +178,13 @@ cv.addEventListener('touchmove',function(e){ if(e.touches.length===2&&pts.d){ va
 function syncSpin(){ [].forEach.call(document.getElementById('spin').children,function(b){ b.setAttribute('aria-pressed',(b.dataset.v==='on')===auto?'true':'false'); }); }
 function resize(){ var w=stage.clientWidth, h=stage.clientHeight; R.setSize(w,h,false); cam.aspect=w/h; cam.updateProjectionMatrix(); }
 window.addEventListener('resize',resize);
-var last=performance.now();
+var last=performance.now(), cf=0;
 function loop(now){
   requestAnimationFrame(loop); var dt=Math.min(.05,(now-last)/1000); last=now;
   if(auto&&!drag) tyaw+=dt*.45; yaw+=(tyaw-yaw)*Math.min(1,dt*10);
-  var ty=.95; cam.position.set(Math.sin(yaw)*dist*Math.cos(pitch),ty+Math.sin(pitch)*dist,Math.cos(yaw)*dist*Math.cos(pitch)); cam.lookAt(0,ty,0);
+  var hb=cur&&cur.userData.head, hp=new THREE.Vector3(0,1.6,0); if(hb){ hb.getWorldPosition(hp); hp.y+=.16; }
+  cf+=((face?1:0)-cf)*Math.min(1,dt*6); var ty=.95+(hp.y-.95)*cf, tz=hp.z*cf, dd=dist*(1-cf)+1.15*cf;
+  cam.position.set(Math.sin(yaw)*dd*Math.cos(pitch),ty+Math.sin(pitch)*dd,tz+Math.cos(yaw)*dd*Math.cos(pitch)); cam.lookAt(0,ty,tz);
   if(cur) animate(cur.userData,(now-t0)/1000);
   R.render(scene,cam);
 }
