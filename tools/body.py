@@ -26,11 +26,11 @@ class Body:
         if kids: return p, Vector(self.J[kids[0]]['p']) if len(kids) == 1 else p + (sum((Vector(self.J[k]['p']) for k in kids), Vector()) / len(kids) - p)
         return p, p + Vector((0, -.02, 0))
     # ---------------- skin pieces ----------------
-    def metaball(self, allowed, col, res=.017, cloth=False):
+    def metaball(self, allowed, col, res=.017, cloth=False, src=None):
         nm = 'piece%c' % (65 + len(self.pieces))   # distinct base names: Blender merges metaballs that share one
         mb = bpy.data.metaballs.new(nm); mb.resolution = res; mb.render_resolution = res; mb.threshold = .6
         ob = bpy.data.objects.new(nm, mb); bpy.context.scene.collection.objects.link(ob)
-        P = dict(kind='mb', ob=ob, allowed=allowed, col=col, cloth=cloth); self.pieces.append(P); return P
+        P = dict(kind='mb', ob=ob, allowed=allowed, col=col, cloth=cloth, src=src or (self.cloth_src if cloth else None)); self.pieces.append(P); return P
     def ball(self, P, c, r, neg=False, st=2):
         e = P['ob'].data.elements.new(); e.type = 'BALL'; e.co = g2b(c); e.radius = r / MB_K; e.stiffness = st; e.use_negative = neg
     def ellip(self, P, c, r, rot=None, neg=False, st=2):
@@ -55,7 +55,9 @@ class Body:
         return BVHTree.FromPolygons(vs, fs)
     def mesh(self, allowed, col, verts, faces, cloth=False):
         self.pieces.append(dict(kind='mesh', verts=verts, faces=faces, allowed=allowed, col=col, cloth=cloth))
-    def cmesh(self, col, shape): self.mesh([], col, shape[0], shape[1], True)   # clothing detail; weights come from the body
+    def cmesh(self, col, shape, src=None):   # clothing detail; weights come from the body
+        self.mesh([], col, shape[0], shape[1], True); self.pieces[-1]['src'] = src or self.cloth_src
+    cloth_src = None
     def part(self, joint, col, shape, name=None):   # rigid piece riding on a joint (face, hair...)
         self.rigid.append(dict(joint=joint, col=col, shape=shape, name=name or joint))
 
@@ -99,11 +101,19 @@ class Body:
         for pc in body:
             vs, ns, tris = self.geom(pc, dg); emit(A, vs, ns, tris, pc['col'], bone_w(pc['allowed']))
         # clothes: copy the skin weights of the nearest body vertex so cloth follows the body
-        nb = len(P_) // 3; kd = KDTree(nb)
-        for i in range(nb): kd.insert(Vector(P_[i * 3:i * 3 + 3]), i)
-        kd.balance()
+        nb = len(P_) // 3; kds = {}
+        def kd_for(src):
+            key = tuple(sorted(src)) if src else None
+            if key not in kds:
+                ok = None if not src else {idx[n] for n in src}
+                ids = [i for i in range(nb) if ok is None or SI[i * 4] in ok]
+                t = KDTree(len(ids))
+                for i in ids: t.insert(Vector(P_[i * 3:i * 3 + 3]), i)
+                t.balance(); kds[key] = t
+            return kds[key]
+        cur_src = [None]
         def from_body(pv):
-            _, i, _ = kd.find(pv); return SI[i * 4:i * 4 + 4], SW[i * 4:i * 4 + 4]
+            _, i, _ = kd_for(cur_src[0]).find(pv); return SI[i * 4:i * 4 + 4], SW[i * 4:i * 4 + 4]
         CA = [[], [], [], [], [], []]; cl_bvh = []
         def mixed(mixf):
             def f(pv):
@@ -121,7 +131,7 @@ class Body:
                 return [i for i, _ in top], q
             return f
         for pc in cloth:
-            vs, ns, tris = self.geom(pc, dg); emit(CA, vs, ns, tris, pc['col'], mixed(pc.get('mix')))
+            cur_src[0] = pc.get('src'); vs, ns, tris = self.geom(pc, dg); emit(CA, vs, ns, tris, pc['col'], mixed(pc.get('mix')))
             if pc['kind'] == 'mb': cl_bvh.append(BVHTree.FromPolygons([Vector(v) for v in vs], tris))
         # body triangles fully hidden under the clothes are dropped from the dressed index list
         hidden = [False] * nb
@@ -340,7 +350,7 @@ def jiji_body():
         d = (down + back * .25 + n * R.uniform(.12, .3)).normalized()
         L = R.uniform(.03, .058) * hk * (1.2 if el < -.15 else 1)
         put(grow(root, d, L, keep(.002 + R.uniform(0, .004)), 5, .35, n * .15, R))
-    for i in range(0):       # (crown wisps: hidden under the cap now)
+    for i in range(0 if 'all' in WEAR else 45):   # a few wispy flyaways on the crown (hidden when the cap is on)
         az = math.radians(R.uniform(0, 360)); el = R.uniform(.6, 1.25)
         loc, n = near(C + Vector((math.cos(el) * math.sin(az) * RAD.x, math.sin(el) * RAD.y, math.cos(el) * math.cos(az) * RAD.z)))
         put(grow(loc + n * .001, n * .3 + Vector((R.uniform(-.8, .8), -.2, R.uniform(-.8, .8))), R.uniform(.012, .022) * hk, keep(.0015), 4, .5, Vector(), R))
@@ -364,7 +374,7 @@ def jiji_body():
         put(grow(loc + n * .002, d, L, keep(.004), 6, .55 + .4 * abs(t), side * .1 + n * .1, R))
     for c, lines in buckets.items():
         if lines: b.part('head', c, strands_mesh(lines, .0017 * hk), 'hair')
-    jiji_clothes(b)
+    jiji_wear(b, WEAR)
     return b
 
 def jiji_clothes(b):
@@ -472,6 +482,72 @@ def jiji_clothes(b):
     b.part('handR', 0x8a5a2a, tor(tuple(top + Vector((0, .0, -.04))), .04, .012, (1, 0, 0), 14, 6, arc=.5), 'cane')
     b.part('handR', 0x2a2a2a, cap((top.x, .03, top.z + .029), (top.x, -.0, top.z + .03), .014, .014, 8, 1), 'cane')
     b.part('handR', 0xe8c55a, tor((top.x, .7, top.z + .004), .013, .004, (0, 1, 0), 10, 4), 'cane')
+
+WEAR = os.environ.get('WEAR', 'pants').split(',')
+
+def wear_pants(b):
+    """High-waisted wool trousers with a belt, fly, pockets, front creases and turn-ups."""
+    from bl_lib import box, RX
+    J = lambda n: Vector(b.J[n]['p'])
+    PANTS, SEAM, BELT, GOLD = 0x6a5440, 0x54412d, 0x3a2a1e, 0xe8c55a
+    WAIST = 1.0
+    for L in 'LR':
+        k, a = J('shin' + L), J('foot' + L); b.spring('pant' + L, 'shin' + L, tuple(k.lerp(a, .3)), tuple(a + Vector((0, .05, .01))), .35, .7, .001)
+    def pant_mix(pv):
+        for L in 'LR':
+            k, a = J('shin' + L), J('foot' + L); ax = a - k; tt = (pv - k).dot(ax) / ax.length_squared
+            if tt > .2 and (pv - (k + ax * max(0, min(1, tt)))).length < .12: return [('pant' + L, min(1, (tt - .2) / .7) * .35)]
+        return []
+    b.cloth_src = ['hips', 'spine1', 'thighL', 'thighR', 'shinL', 'shinR', 'footL', 'footR']
+    Tr = b.metaball([], PANTS, res=.013, cloth=True); Tr['mix'] = pant_mix
+    b.ellip(Tr, (0, .94, .035), (.188, .11, .2)); b.ellip(Tr, (0, .88, -.02), (.18, .09, .16))
+    hems = []
+    for L, s in (('L', -1), ('R', 1)):
+        th, kn, an = J('thigh' + L), J('shin' + L), J('foot' + L); hem = an + Vector((0, .06, .005)); hems.append((hem, (an - kn).normalized(), s))
+        b.ball(Tr, (s * .066, .875, -.065), .1); b.taper(Tr, th + Vector((0, .04, 0)), kn, .102, .08, 4); b.ball(Tr, kn, .078); b.taper(Tr, kn, hem, .076, .07, 4)
+        for k in range(4): c = kn.lerp(hem, .72 + k * .08); b.capsule(Tr, tuple(c + Vector((-.08, 0, 0))), tuple(c + Vector((.08, -.012, .0))), .0045, neg=True, st=3)
+        b.capsule(Tr, tuple(kn + Vector((-.07, .03, -.06))), tuple(kn + Vector((.07, .03, -.06))), .006, neg=True, st=3)
+        b.capsule(Tr, tuple(th.lerp(kn, .35) + Vector((s * .02, 0, .09))), tuple(th.lerp(kn, .55) + Vector((-s * .03, -.03, .085))), .004, neg=True, st=3)
+    b.capsule(Tr, (0, .815, .0), (0, .05, .0), .036, neg=True, st=3)
+    b.ellip(Tr, (0, WAIST + .26, .02), (.42, .25, .42), neg=True, st=4)          # cut the top off at the waist
+    # details on the real trouser surface
+    tb = b.surface(Tr)
+    def hit(x, y, back=False):
+        h = tb.ray_cast(Vector((x, y, -1.0 if back else 1.0)), Vector((0, 0, 1 if back else -1)))
+        return None if h[0] is None else (Vector(h[0]), Vector(h[1]))
+    def ring_pt(a, y):
+        o = Vector((math.sin(a) * .6, y, math.cos(a) * .6)); h = tb.ray_cast(o, (Vector((0, y, .02)) - o).normalized())
+        return None if h[0] is None else (Vector(h[0]), Vector(h[1]))
+    al = lambda n: Vector((0, 0, 1)).rotation_difference(n).to_matrix().to_4x4()
+    def line(pts, r, col):
+        pts = [tuple(p) for p in pts if p is not None]
+        for a2, e2 in zip(pts, pts[1:]): b.cmesh(col, cap(a2, e2, r, r, 5, 1))
+    by = WAIST - .03
+    ring = [ring_pt(math.radians(a), by) for a in range(0, 361, 10)]
+    line([h[0] + h[1] * .006 for h in ring if h], .016, BELT)
+    for a in (40, 110, 180, 250, 320):
+        h = ring_pt(math.radians(a), by)
+        if h: b.cmesh(PANTS, box(tuple(h[0] + h[1] * .02), (.014, .05, .006), al(h[1])))
+    h = ring_pt(0, by)
+    if h: b.cmesh(GOLD, box(tuple(h[0] + h[1] * .022), (.056, .042, .008), al(h[1]))); b.cmesh(BELT, box(tuple(h[0] + h[1] * .026), (.034, .022, .004), al(h[1])))
+    line([(lambda q: q[0] + q[1] * .0025 if q else None)(hit(.014 - .01 * max(0, (y - .86) / -.04), y)) for y in (by - .04, .96, .92, .89, .87, .855)], .0028, SEAM)
+    for s in (-1, 1):
+        line([(lambda q: q[0] + q[1] * .0025 if q else None)(hit(s * x, y)) for x, y in ((.115, by - .035), (.13, .97), (.145, .935), (.16, .9))], .0028, SEAM)
+        for x0, y0 in ((.06, .9),):
+            pts = [hit(s * (x0 + dx), y0 + dy, True) for dx, dy in ((-.04, .04), (.04, .04), (.04, -.04), (-.04, -.04), (-.04, .04))]
+            line([q[0] + q[1] * .0025 for q in pts if q], .0024, SEAM)
+            q = hit(s * x0, y0 + .025, True)
+            if q: b.cmesh(SEAM, ell(tuple(q[0] + q[1] * .004), (.007, .007, .003), 8, 3, al(q[1])))
+    for L, s in (('L', -1), ('R', 1)):
+        th, kn = J('thigh' + L), J('shin' + L)
+        pts = [hit(p.x, p.y) for p in [th.lerp(kn, t) for t in (.25, .45, .65, .85, 1.0)] + [kn.lerp(hems[0 if s < 0 else 1][0], t) for t in (.2, .45, .7, .9)]]
+        line([q[0] + q[1] * .002 for q in pts if q and q[0].z > .0], .0026, SEAM)
+    for hem, d, s in hems: b.cmesh(SEAM, tor(tuple(hem - d * .005), .074, .012, tuple(d), 18, 5))
+    b.cloth_src = None
+
+def jiji_wear(b, items):
+    if 'pants' in items: wear_pants(b)
+    if 'all' in items: jiji_clothes(b)
 
 def preview(b, prefix):
     """Build a Blender armature + skinned mesh from the data, pose it a little, render with Cycles."""
