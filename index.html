@@ -612,7 +612,7 @@ function makeGranny(o){
 function animChar(m,gait,mv,t){
   var u=m.userData, s=Math.sin(gait)*mv;
   u.legs[0].rotation.x=s*.6; u.legs[1].rotation.x=-s*.6;
-  u.knees[0].rotation.x=Math.max(0,Math.sin(gait+1.4))*.8*mv; u.knees[1].rotation.x=Math.max(0,-Math.sin(gait+1.4))*.8*mv;
+  u.knees[0].rotation.x=(Math.max(0,-Math.cos(gait))*.85+.08)*mv; u.knees[1].rotation.x=(Math.max(0,Math.cos(gait))*.85+.08)*mv;   // knee bends while the leg swings forward
   u.arms[0].rotation.x=-s*.5; u.elbows[0].rotation.x=-.2-Math.max(0,-s)*.4;
   u.arms[1].rotation.x=s*.5*(u.hold?0:.45); u.elbows[1].rotation.x=-.15;
   if(u.hold){ u.arms[1].rotation.x=-1.15; u.elbows[1].rotation.x=-.25; }
