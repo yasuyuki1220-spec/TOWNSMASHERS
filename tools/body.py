@@ -26,11 +26,11 @@ class Body:
         if kids: return p, Vector(self.J[kids[0]]['p']) if len(kids) == 1 else p + (sum((Vector(self.J[k]['p']) for k in kids), Vector()) / len(kids) - p)
         return p, p + Vector((0, -.02, 0))
     # ---------------- skin pieces ----------------
-    def metaball(self, allowed, col, res=.017):
+    def metaball(self, allowed, col, res=.017, cloth=False):
         nm = 'piece%c' % (65 + len(self.pieces))   # distinct base names: Blender merges metaballs that share one
         mb = bpy.data.metaballs.new(nm); mb.resolution = res; mb.render_resolution = res; mb.threshold = .6
         ob = bpy.data.objects.new(nm, mb); bpy.context.scene.collection.objects.link(ob)
-        P = dict(kind='mb', ob=ob, allowed=allowed, col=col); self.pieces.append(P); return P
+        P = dict(kind='mb', ob=ob, allowed=allowed, col=col, cloth=cloth); self.pieces.append(P); return P
     def ball(self, P, c, r, neg=False, st=2):
         e = P['ob'].data.elements.new(); e.type = 'BALL'; e.co = g2b(c); e.radius = r / MB_K; e.stiffness = st; e.use_negative = neg
     def ellip(self, P, c, r, rot=None, neg=False, st=2):
@@ -50,46 +50,80 @@ class Body:
         for _ in range(4): bmesh.ops.smooth_vert(bm, verts=bm.verts, factor=.5, use_axis_x=True, use_axis_y=True, use_axis_z=True)
         vs = [Vector(b2g(v.co)) for v in bm.verts]; fs = [[v.index for v in f.verts] for f in bm.faces]; bm.free()
         return BVHTree.FromPolygons(vs, fs)
-    def mesh(self, allowed, col, verts, faces):
-        self.pieces.append(dict(kind='mesh', verts=verts, faces=faces, allowed=allowed, col=col))
+    def mesh(self, allowed, col, verts, faces, cloth=False):
+        self.pieces.append(dict(kind='mesh', verts=verts, faces=faces, allowed=allowed, col=col, cloth=cloth))
+    def cmesh(self, col, shape): self.mesh([], col, shape[0], shape[1], True)   # clothing detail; weights come from the body
     def part(self, joint, col, shape, name=None):   # rigid piece riding on a joint (face, hair...)
         self.rigid.append(dict(joint=joint, col=col, shape=shape, name=name or joint))
 
     # ---------------- weights + export ----------------
+    def geom(self, pc, dg):
+        if pc['kind'] == 'mb':
+            src = pc['ob'].evaluated_get(dg).to_mesh(); me = bpy.data.meshes.new('mbm')
+            bm = bmesh.new(); bm.from_mesh(src); bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-5)
+            for _ in range(4): bmesh.ops.smooth_vert(bm, verts=bm.verts, factor=.5, use_axis_x=True, use_axis_y=True, use_axis_z=True)
+            bm.to_mesh(me); bm.free(); me.update()
+        else:
+            me = bpy.data.meshes.new('m'); me.from_pydata([g2b(v) for v in pc['verts']], [], pc['faces']); me.update()
+            bm = bmesh.new(); bm.from_mesh(me); bmesh.ops.recalc_face_normals(bm, faces=bm.faces); bm.to_mesh(me); bm.free(); me.update()
+        vs = [b2g(v.co) for v in me.vertices]; ns = [b2g(v.normal) for v in me.vertices]; me.calc_loop_triangles()
+        return vs, ns, [tuple(t.vertices) for t in me.loop_triangles]
+
     def build(self):
+        from mathutils.kdtree import KDTree
         dg = bpy.context.evaluated_depsgraph_get()
         P_, N_, C_, I_, SI, SW = [], [], [], [], [], []
         segs = {n: self.seg(n) for n in self.order}; idx = {n: i for i, n in enumerate(self.order)}
-        for pc in self.pieces:
-            if pc['kind'] == 'mb':
-                src = pc['ob'].evaluated_get(dg).to_mesh(); me = bpy.data.meshes.new('mbm')
-                bm = bmesh.new(); bm.from_mesh(src); bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-5)
-                for _ in range(4): bmesh.ops.smooth_vert(bm, verts=bm.verts, factor=.5, use_axis_x=True, use_axis_y=True, use_axis_z=True)
-                bm.to_mesh(me); bm.free(); me.update()
-                vs = [b2g(v.co) for v in me.vertices]; ns = [b2g(v.normal) for v in me.vertices]
-                me.calc_loop_triangles(); tris = [tuple(t.vertices) for t in me.loop_triangles]
-            else:
-                me = bpy.data.meshes.new('m'); me.from_pydata([g2b(v) for v in pc['verts']], [], pc['faces']); me.update()
-                bm = bmesh.new(); bm.from_mesh(me); bmesh.ops.recalc_face_normals(bm, faces=bm.faces); bm.to_mesh(me); bm.free(); me.update()
-                vs = [b2g(v.co) for v in me.vertices]; ns = [b2g(v.normal) for v in me.vertices]; me.calc_loop_triangles(); tris = [tuple(t.vertices) for t in me.loop_triangles]
-            base = len(P_) // 3
+        body = [pc for pc in self.pieces if not pc.get('cloth')]; cloth = [pc for pc in self.pieces if pc.get('cloth')]
+        def emit(arr, vs, ns, tris, col, wfn):
+            P, N, C, I, S_, W = arr; base = len(P) // 3
             for v, n in zip(vs, ns):
-                P_ += list(v); N_ += list(n)
-                c = pc['col'](v) if callable(pc['col']) else pc['col']; C_ += [(c >> 16) & 255, (c >> 8) & 255, c & 255]
-                pv = Vector(v); ws = []
-                for bn in pc['allowed']:
+                P += list(v); N += list(n); c = col(v) if callable(col) else col; C += [(c >> 16) & 255, (c >> 8) & 255, c & 255]
+                si, sw = wfn(Vector(v)); S_ += si; W += sw
+            for t in tris: I += [base + t[0], base + t[1], base + t[2]]
+        def bone_w(allowed):
+            def f(pv):
+                ws = []
+                for bn in allowed:
                     a, b = segs[bn]; ab = b - a; t = 0 if ab.length < 1e-6 else max(0, min(1, (pv - a).dot(ab) / ab.length_squared))
                     d = (a + ab * t - pv).length; ws.append((1 / (d + .012) ** 5, idx[bn]))
                 ws.sort(reverse=True); ws = ws[:4]; tot = sum(w for w, _ in ws)
                 q = [round(w / tot * 255) for w, _ in ws]; q[0] += 255 - sum(q)
                 while len(ws) < 4: ws.append((0, 0)); q.append(0)
-                SI += [i for _, i in ws]; SW += q
-            for t in tris: I_ += [base + t[0], base + t[1], base + t[2]]
+                return [i for _, i in ws], q
+            return f
+        A = [P_, N_, C_, I_, SI, SW]
+        for pc in body:
+            vs, ns, tris = self.geom(pc, dg); emit(A, vs, ns, tris, pc['col'], bone_w(pc['allowed']))
+        # clothes: copy the skin weights of the nearest body vertex so cloth follows the body
+        nb = len(P_) // 3; kd = KDTree(nb)
+        for i in range(nb): kd.insert(Vector(P_[i * 3:i * 3 + 3]), i)
+        kd.balance()
+        def from_body(pv):
+            _, i, _ = kd.find(pv); return SI[i * 4:i * 4 + 4], SW[i * 4:i * 4 + 4]
+        CA = [[], [], [], [], [], []]; cl_bvh = []
+        for pc in cloth:
+            vs, ns, tris = self.geom(pc, dg); emit(CA, vs, ns, tris, pc['col'], from_body)
+            if pc['kind'] == 'mb': cl_bvh.append(BVHTree.FromPolygons([Vector(v) for v in vs], tris))
+        # body triangles fully hidden under the clothes are dropped from the dressed index list
+        hidden = [False] * nb
+        for i in range(nb):
+            v = Vector(P_[i * 3:i * 3 + 3])
+            for t in cl_bvh:
+                hit = t.find_nearest(v, .2)
+                if hit[0] is None: continue
+                loc, n = hit[0], Vector(hit[1])
+                if (v - loc).dot(n) < -.003 and (loc - v).length < .12:
+                    # make sure we are really inside: a ray along the normal must hit this garment
+                    if t.ray_cast(v, n, .2)[0] is not None: hidden[i] = True; break
+        I0 = list(I_); I_ = [x for k in range(0, len(I0), 3) for x in I0[k:k + 3] if not (hidden[I0[k]] and hidden[I0[k + 1]] and hidden[I0[k + 2]])]
+        self.cloth_arr = CA; self.i_all = I0
         assert len(P_) // 3 < 65536, len(P_) // 3
-        S = math.ceil(max(abs(c) for c in P_) * 1.1 * 2) / 2
+        S = math.ceil(max(abs(c) for c in P_ + CA[0]) * 1.1 * 2) / 2
         b64 = lambda fmt, a: base64.b64encode(struct.pack('<%d%s' % (len(a), fmt), *a)).decode()
         out = dict(type='skin', s=S, joints=[dict(n=n, par=self.J[n]['par'], p=[round(c, 4) for c in self.J[n]['p']]) for n in self.order],
-                   skin=dict(p=b64('h', [round(c / S * 32767) for c in P_]), n=b64('b', [round(max(-1, min(1, c)) * 127) for c in N_]), c=b64('B', C_), i=b64('H', I_), si=b64('B', SI), sw=b64('B', SW)),
+                   skin=dict(p=b64('h', [round(c / S * 32767) for c in P_]), n=b64('b', [round(max(-1, min(1, c)) * 127) for c in N_]), c=b64('B', C_), i=b64('H', I_ if CA[0] else I0), i0=b64('H', I0), si=b64('B', SI), sw=b64('B', SW)),
+                   cloth=None if not CA[0] else dict(p=b64('h', [round(c / S * 32767) for c in CA[0]]), n=b64('b', [round(max(-1, min(1, c)) * 127) for c in CA[1]]), c=b64('B', CA[2]), i=b64('H', CA[3]), si=b64('B', CA[4]), sw=b64('B', CA[5])),
                    parts={}, att={}, pos={})
         for r in self.rigid:   # rigid parts: positions relative to their joint (eyes and lids pivot on the eye centre)
             jp = self.J[r['joint']]['p']; vs, fs = r['shape']; key = r['name']
@@ -107,7 +141,7 @@ class Body:
                     if ix is None: ix = len(PP) // 3; mp[kk] = ix; PP += [round(c / S * 32767) for c in p]; NN += [round(max(-1, min(1, c)) * 127) for c in n]
                     II.append(ix)
             g.append(dict(c=hx, k=kind, o=op, p=b64('h', PP), n=b64('b', NN), i=b64('H', II)))
-        print('%s: %d joints, %d skin verts, %d tris, %d KB' % (self.name, len(self.order), len(P_) // 3, len(I_) // 3, len(json.dumps(out)) // 1024))
+        print('%s: %d joints, %d skin verts (%d of %d tris shown dressed), %d cloth verts, %d KB' % (self.name, len(self.order), len(P_) // 3, len(I_) // 3, len(I0) // 3, len(CA[0]) // 3, len(json.dumps(out)) // 1024))
         return out
 
 # ======================================================================
@@ -288,7 +322,7 @@ def jiji_body():
         d = (down + back * .25 + n * R.uniform(.12, .3)).normalized()
         L = R.uniform(.03, .058) * hk * (1.2 if el < -.15 else 1)
         put(grow(root, d, L, keep(.002 + R.uniform(0, .004)), 5, .35, n * .15, R))
-    for i in range(45):      # a few wispy flyaways on the crown
+    for i in range(0):       # (crown wisps: hidden under the cap now)
         az = math.radians(R.uniform(0, 360)); el = R.uniform(.6, 1.25)
         loc, n = near(C + Vector((math.cos(el) * math.sin(az) * RAD.x, math.sin(el) * RAD.y, math.cos(el) * math.cos(az) * RAD.z)))
         put(grow(loc + n * .001, n * .3 + Vector((R.uniform(-.8, .8), -.2, R.uniform(-.8, .8))), R.uniform(.012, .022) * hk, keep(.0015), 4, .5, Vector(), R))
@@ -312,7 +346,76 @@ def jiji_body():
         put(grow(loc + n * .002, d, L, keep(.004), 6, .55 + .4 * abs(t), side * .1 + n * .1, R))
     for c, lines in buckets.items():
         if lines: b.part('head', c, strands_mesh(lines, .0017 * hk), 'hair')
+    jiji_clothes(b)
     return b
+
+def jiji_clothes(b):
+    """Flat cap, white shirt, olive cable-knit cardigan, baggy trousers, leather shoes and a cane."""
+    from bl_lib import box, lat, frame, RX
+    J = lambda n: Vector(b.J[n]['p']); hc, hk = b.hc, b.hk; C = Vector(hc); RAD = b.RAD
+    CARD, CARDD, SHIRT, PANTS, SHOE, SOLE, BTN = 0x7d8f5a, 0x67784a, 0xf6f2e8, 0x6a5440, 0x6a4428, 0x2a1d14, 0x5a3a24
+    # shirt under the cardigan (shows in the V and at the collar)
+    Sh = b.metaball([], SHIRT, res=.016, cloth=True)
+    b.ellip(Sh, (0, 1.245, -.012), (.182, .138, .128)); b.ellip(Sh, (0, 1.2, .07), (.14, .088, .07)); b.capsule(Sh, (0, 1.33, -.012), (0, 1.405, -.008), .066)
+    for s in (-1, 1): b.ellip(Sh, (s * .09, 1.365, -.02), (.093, .05, .068)); b.ellip(Sh, (s * .085, 1.27, .06), (.083, .068, .048))
+    # cardigan
+    Cd = b.metaball([], CARD, res=.016, cloth=True)
+    b.ellip(Cd, (0, 1.03, .048), (.182, .164, .196)); b.ellip(Cd, (0, 1.1, -.03), (.172, .144, .124)); b.ellip(Cd, (0, 1.245, -.012), (.194, .152, .14))
+    b.ellip(Cd, (0, 1.2, .07), (.152, .1, .082)); b.ellip(Cd, (0, .9, 0), (.186, .075, .162))
+    for s in (-1, 1):
+        b.ellip(Cd, (s * .09, 1.36, -.02), (.1, .052, .074)); b.ellip(Cd, (s * .085, 1.27, .06), (.095, .08, .06)); b.ball(Cd, (s * .188, 1.33, -.02), .084); b.ball(Cd, (s * .066, .88, -.06), .092)
+    cuffs = []
+    for L in 'LR':
+        a, e, w = J('uparm' + L), J('farm' + L), J('hand' + L); we = e.lerp(w, .86)
+        b.taper(Cd, a, e, .066, .058, 3); b.ellip(Cd, a.lerp(e, .45), (.066, .09, .068)); b.ball(Cd, e, .058); b.taper(Cd, e, we, .058, .049, 3); cuffs.append((we, (w - e).normalized()))
+    b.capsule(Cd, (0, 1.3, -.012), (0, 1.52, 0), .074, neg=True, st=3)                 # neck opening
+    b.capsule(Cd, (0, 1.37, .11), (0, 1.15, .175), .034, neg=True, st=3)                # V-neck
+    # trousers
+    Tr = b.metaball([], PANTS, res=.016, cloth=True)
+    b.ellip(Tr, (0, .96, 0), (.184, .1, .142))
+    for L, s in (('L', -1), ('R', 1)):
+        th, kn, an = J('thigh' + L), J('shin' + L), J('foot' + L); hem = an + Vector((0, .055, .005))
+        b.ball(Tr, (s * .066, .87, -.06), .1); b.taper(Tr, th + Vector((0, .04, 0)), kn, .1, .077, 4); b.ball(Tr, kn, .074); b.taper(Tr, kn, hem, .072, .064, 4)
+    b.capsule(Tr, (0, .8, .0), (0, .05, .0), .03, neg=True, st=3)                    # keep the legs apart below the crotch
+    # shoes and soles
+    Sho = b.metaball([], SHOE, res=.011, cloth=True); Sol = b.metaball([], SOLE, res=.011, cloth=True)
+    for s in (-1, 1):
+        b.ellip(Sho, (s * .1, .052, .045), (.058, .048, .12)); b.ball(Sho, (s * .1, .052, -.025), .05); b.ellip(Sho, (s * .1, .036, .152), (.056, .034, .066)); b.ball(Sho, (s * .1, .09, -.008), .047)
+        b.ellip(Sol, (s * .1, .012, .062), (.062, .014, .142))
+    # surface details
+    cb = b.surface(Cd)
+    def on(x, y, zmin=.08):
+        hit = cb.ray_cast(Vector((x, y, 1.0)), Vector((0, 0, -1)))
+        return None if hit[0] is None or hit[0].z < zmin else (Vector(hit[0]), Vector(hit[1]))
+    al = lambda n: Vector((0, 0, 1)).rotation_difference(n).to_matrix().to_4x4()
+    for y in (1.1, 1.02, .94, .87):
+        h = on(.0, y)
+        if h: b.cmesh(BTN, ell(tuple(h[0] + h[1] * .005), (.015, .015, .006), 10, 4, al(h[1])))
+    for x in (-.135, -.08, .08, .135):
+        pts = [on(x * (1 - .1 * ((y - .98) / .15) ** 2), y) for y in (.86, .93, 1.0, 1.07, 1.13)]
+        pts = [tuple(p[0] + p[1] * .004) for p in pts if p]
+        for a2, e2 in zip(pts, pts[1:]): b.cmesh(CARDD, cap(a2, e2, .0055, .0055, 6, 1))
+    for s in (-1, 1):
+        h = on(s * .115, .935)
+        if h: b.cmesh(CARDD, box(tuple(h[0] + h[1] * .002), (.09, .08, .006), al(h[1])))
+        b.cmesh(SHIRT, box((s * .036, 1.392, .095), (.06, .012, .06), RY(s * .55) @ RX(-.5) @ RZ(s * .4)))
+    b.cmesh(CARDD, tor((0, .835, 0), .178, .016, (0, 1, 0), 28, 5, sz=.9))
+    b.cmesh(CARDD, tor((0, 1.395, -.01), .078, .014, (0, 1, .05), 22, 5))
+    for we, d in cuffs: b.cmesh(CARDD, tor(tuple(we - d * .01), .05, .013, tuple(d), 16, 5))
+    # flat cap (rides on the head bone)
+    y0 = .075 * hk
+    prof = [(y0, .178 * hk / 1.25 * 1.25), (y0 + .05 * hk, .182 * hk / 1.25 * 1.25), (y0 + .1 * hk, .168 * hk / 1.25 * 1.25), (y0 + .14 * hk, .13 * hk / 1.25 * 1.25), (y0 + .163 * hk, .07 * hk / 1.25 * 1.25), (y0 + .17 * hk, 0)]
+    prof = [(y0 - .002, 0)] + [(y, r * RAD.x / (.152 * hk)) for y, r in prof]
+    b.part('head', 0x7a5a3a, lat(prof, 26, frame((0, C.y, C.z - .006)), 1, 1.06), 'cap')
+    b.part('head', 0x5e4429, tor((0, C.y + y0 + .006, C.z - .006), .178 * RAD.x / (.152 * hk), .007, (0, 1, 0), 26, 4, sz=1.06), 'cap')
+    b.part('head', 0x7a5a3a, ell((0, C.y + y0 + .008, C.z + RAD.z * 1.04 + .045), (.125, .011, .07), 14, 4, RX(.18)), 'cap')
+    b.part('head', 0x5e4429, ell((0, C.y + y0 + .17 * hk, C.z - .006), (.016, .008, .016), 8, 3), 'cap')
+    # cane in the right hand
+    hp = J('handR'); top = Vector((hp.x + .006, .8, .022))
+    b.part('handR', 0x8a5a2a, cap(tuple(top), (top.x, .015, top.z + .03), .012, .011, 8, 1), 'cane')
+    b.part('handR', 0x8a5a2a, tor(tuple(top + Vector((0, .0, -.04))), .04, .012, (1, 0, 0), 14, 6, arc=.5), 'cane')
+    b.part('handR', 0x2a2a2a, cap((top.x, .03, top.z + .029), (top.x, -.0, top.z + .03), .014, .014, 8, 1), 'cane')
+    b.part('handR', 0xe8c55a, tor((top.x, .7, top.z + .004), .013, .004, (0, 1, 0), 10, 4), 'cane')
 
 def preview(b, prefix):
     """Build a Blender armature + skinned mesh from the data, pose it a little, render with Cycles."""

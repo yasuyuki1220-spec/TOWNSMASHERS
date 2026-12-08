@@ -62,7 +62,7 @@ button .new{position:absolute;top:-6px;right:-4px;background:var(--accent);color
     <div><h2>ポーズ</h2><div class="row" id="poses"></div></div>
     <div><h2>回転</h2><div class="row" id="spin"></div></div>
     <div><h2>カメラ</h2><div class="row" id="camsel"></div></div>
-    <div id="boneBox"><h2>骨格（素体のみ）</h2><div class="row" id="bones"></div></div>
+    <div id="boneBox"><h2>服</h2><div class="row" id="dress"></div><h2 style="margin-top:12px">骨格</h2><div class="row" id="bones"></div></div>
   </aside>
 </main>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
@@ -71,7 +71,7 @@ button .new{position:absolute;top:-6px;right:-4px;background:var(--accent);color
 <script>
 (function(){
 "use strict";
-var CH=[['jiji_body','ジジイ素体','人体から作り直し中・関節52個（指まで）・服はこれから',1],['jiji','ジジイ','杖でゴツン・吹っ飛びにくい'],['baba','ババア','3連パンチ・回復1.6倍'],['salary','サラリーマン','カバンで殴る・投げが強い'],['career','キャリアウーマン','ハイヒールキック・足が速い'],
+var CH=[['jiji_body','新ジジイ','人体から作り直し・関節52個（指まで）・服は着脱できる',1],['jiji','ジジイ','杖でゴツン・吹っ飛びにくい'],['baba','ババア','3連パンチ・回復1.6倍'],['salary','サラリーマン','カバンで殴る・投げが強い'],['career','キャリアウーマン','ハイヒールキック・足が速い'],
   ['monkey','サル','回避が連発できる'],['dog','犬','かみつき・とても速い'],['alien','宇宙人','光線銃・回避でワープ',1],['zombie','ゾンビ','かむと相手もゾンビに'],['dino','恐竜','しっぽでなぎ払い'],
   ['panda','パンダ','殴られないと回復'],['sumo','力士','張り手が速い'],['penguin','ペンギン','おなかすべり'],['robot','ロボット','ロケットパンチ'],['ghost','おばけ','すり抜け・おどかす'],['kid','園児','だだっこパンチ']];
 var cv=document.getElementById('cv'), stage=document.getElementById('stage');
@@ -93,14 +93,17 @@ function buildSkin(key){
   var D=BODY[key], outer=new THREE.Group(), inner=new THREE.Group(), body=new THREE.Group(); outer.add(inner); inner.add(body);
   var bones=[], by={};
   D.joints.forEach(function(j){ var b=new THREE.Bone(); b.name=j.n; var pp=j.par?by[j.par].userData.p:[0,0,0]; b.position.set(j.p[0]-pp[0],j.p[1]-pp[1],j.p[2]-pp[2]); b.userData.p=j.p; if(j.par) by[j.par].add(b); by[j.n]=b; bones.push(b); });
-  var K=D.skin, p=buf(K.p,Int16Array), n=buf(K.n,Int8Array), pa=new Float32Array(p.length), na=new Float32Array(n.length), i;
-  for(i=0;i<p.length;i++) pa[i]=p[i]*D.s/32767; for(i=0;i<n.length;i++) na[i]=n[i]/127;
-  var si=buf(K.si,Uint8Array), sw=buf(K.sw,Uint8Array), sia=new Uint16Array(si.length), swa=new Float32Array(sw.length); for(i=0;i<si.length;i++){ sia[i]=si[i]; swa[i]=sw[i]/255; }
-  var g=new THREE.BufferGeometry(); g.setAttribute('position',new THREE.BufferAttribute(pa,3)); g.setAttribute('normal',new THREE.BufferAttribute(na,3)); g.setAttribute('color',new THREE.BufferAttribute(buf(K.c,Uint8Array),3,true));
-  g.setAttribute('skinIndex',new THREE.BufferAttribute(sia,4)); g.setAttribute('skinWeight',new THREE.BufferAttribute(swa,4)); g.setIndex(new THREE.BufferAttribute(buf(K.i,Uint16Array),1));
-  var mat=new THREE.MeshLambertMaterial({vertexColors:true,skinning:true}), mesh=new THREE.SkinnedMesh(g,mat); mesh.castShadow=true; mesh.frustumCulled=false;
-  mesh.add(bones[0]); body.add(mesh); outer.updateMatrixWorld(true); mesh.bind(new THREE.Skeleton(bones));
-  var u={inner:inner,body:body,lean:by.spine1,upper:by.chest,head:by.head,legs:[by.thighL,by.thighR],knees:[by.shinL,by.shinR],arms:[by.uparmL,by.uparmR],elbows:[by.farmL,by.farmR],eyes:[],parts:{},J:{hunch:.24},key:key,skin:true,by:by,mesh:mesh,mat:mat};
+  function skinGeo(K){ var p=buf(K.p,Int16Array), n=buf(K.n,Int8Array), pa=new Float32Array(p.length), na=new Float32Array(n.length), i;
+    for(i=0;i<p.length;i++) pa[i]=p[i]*D.s/32767; for(i=0;i<n.length;i++) na[i]=n[i]/127;
+    var si=buf(K.si,Uint8Array), sw=buf(K.sw,Uint8Array), sia=new Uint16Array(si.length), swa=new Float32Array(sw.length); for(i=0;i<si.length;i++){ sia[i]=si[i]; swa[i]=sw[i]/255; }
+    var g=new THREE.BufferGeometry(); g.setAttribute('position',new THREE.BufferAttribute(pa,3)); g.setAttribute('normal',new THREE.BufferAttribute(na,3)); g.setAttribute('color',new THREE.BufferAttribute(buf(K.c,Uint8Array),3,true));
+    g.setAttribute('skinIndex',new THREE.BufferAttribute(sia,4)); g.setAttribute('skinWeight',new THREE.BufferAttribute(swa,4)); g.setIndex(new THREE.BufferAttribute(buf(K.i,Uint16Array),1)); return g; }
+  var g=skinGeo(D.skin), mat=new THREE.MeshLambertMaterial({vertexColors:true,skinning:true}), mesh=new THREE.SkinnedMesh(g,mat); mesh.castShadow=true; mesh.frustumCulled=false;
+  var idxDressed=g.index, idxAll=D.skin.i0?new THREE.BufferAttribute(buf(D.skin.i0,Uint16Array),1):g.index;
+  mesh.add(bones[0]); body.add(mesh); outer.updateMatrixWorld(true); var skel=new THREE.Skeleton(bones); mesh.bind(skel);
+  var cloth=null, cmat=null;
+  if(D.cloth){ cmat=new THREE.MeshLambertMaterial({vertexColors:true,skinning:true}); cloth=new THREE.SkinnedMesh(skinGeo(D.cloth),cmat); cloth.castShadow=true; cloth.frustumCulled=false; body.add(cloth); outer.updateMatrixWorld(true); cloth.bind(skel,cloth.matrixWorld); }
+  var u={cloth:cloth,cmat:cmat,idxDressed:idxDressed,idxAll:idxAll,inner:inner,body:body,lean:by.spine1,upper:by.chest,head:by.head,legs:[by.thighL,by.thighR],knees:[by.shinL,by.shinR],arms:[by.uparmL,by.uparmR],elbows:[by.farmL,by.farmR],eyes:[],parts:{},J:{hunch:.24},key:key,skin:true,by:by,mesh:mesh,mat:mat};
   Object.keys(D.att).forEach(function(pn){ D.att[pn].forEach(function(jn){ var gp=part(D,pn); if(D.pos&&D.pos[pn]) gp.position.fromArray(D.pos[pn]); by[jn].add(gp); (u.parts[pn]=u.parts[pn]||[]).push(gp); if(pn==='eyeL'||pn==='eyeR') u.eyes.push(gp); }); });
   outer.userData=u; return outer;
 }
@@ -119,7 +122,9 @@ function build(key){
 var cur=null, pose='idle', t0=performance.now(), yaw=.5, tyaw=.5, dist=4.4, pitch=.18, auto=true;
 var showBones=false, helper=null;
 function applyBones(){ if(helper){ scene.remove(helper); helper=null; } var u=cur&&cur.userData; if(!u||!u.skin) return;
-  u.mat.transparent=showBones; u.mat.opacity=showBones?.32:1; u.mat.depthWrite=!showBones; u.mat.needsUpdate=true;
+  var on=dressed&&!!u.cloth; if(u.cloth) u.cloth.visible=on; u.mesh.geometry.setIndex(on?u.idxDressed:u.idxAll); if(u.parts.cap) u.parts.cap.forEach(function(g){ g.visible=on; });
+  [u.mat].concat(u.cmat?[u.cmat]:[]).forEach(function(m){ m.transparent=showBones; m.opacity=showBones?.32:1; m.depthWrite=!showBones; m.needsUpdate=true; });
+  if(u.parts.cane) u.parts.cane.forEach(function(g){ g.visible=on; });
   if(showBones){ helper=new THREE.SkeletonHelper(u.mesh); helper.material.depthTest=false; helper.material.linewidth=2; helper.material.color=new THREE.Color(0xc8372d); scene.add(helper); } }
 function show(key){
   if(cur) scene.remove(cur); cur=build(key); scene.add(cur); applyBones();
@@ -132,6 +137,7 @@ CH.forEach(function(c){ if(!MDL[c[0]]) return; var b=document.createElement('but
 function seg(id,items,on,cb){ var el=document.getElementById(id); items.forEach(function(it){ var b=document.createElement('button'); b.textContent=it[1]; b.dataset.v=it[0]; b.setAttribute('aria-pressed',it[0]===on?'true':'false');
   b.onclick=function(){ [].forEach.call(el.children,function(x){ x.setAttribute('aria-pressed','false'); }); b.setAttribute('aria-pressed','true'); cb(it[0]); }; el.appendChild(b); }); }
 seg('bones',[['off','かくす'],['on','骨を表示']],'off',function(v){ showBones=v==='on'; applyBones(); });
+var dressed=true; seg('dress',[['on','着る'],['off','脱ぐ']],'on',function(v){ dressed=v==='on'; applyBones(); });
 seg('poses',[['idle','立ち'],['walk','歩き'],['attack','攻撃'],['hands','指']],'idle',function(v){ pose=v; t0=performance.now(); });
 seg('spin',[['on','自動'],['off','止める']],'on',function(v){ auto=v==='on'; });
 var face=false; seg('camsel',[['body','全身'],['face','顔アップ']],'body',function(v){ face=v==='face'; });
@@ -144,6 +150,7 @@ function animate(u,t){
   u.body.position.y=Math.abs(Math.cos(g))*.05*mv+Math.sin(t*2)*.008*(1-mv);
   u.lean.rotation.x=hunch+mv*.04+Math.sin(t*1.8)*.015*(1-mv); u.upper.rotation.y=s*.1;
   u.head.rotation.x=-hunch*.8; u.head.rotation.y=Math.sin(t*.8)*.25*(1-mv);
+  if(u.skin&&u.parts.cane&&dressed&&pose==='idle'){ u.arms[1].rotation.x=-.15; u.elbows[1].rotation.x=-.35; }
   if(u.key==='alien'&&u.parts.gun){ u.arms[1].rotation.x=-.7; u.elbows[1].rotation.x=-.5; }
   if(pose==='attack'){
     var ap=(t%1.1)/1.1;
@@ -156,9 +163,9 @@ function animate(u,t){
     var Lr=u.lean.rotation.x; u.lean.rotation.x=Lr*.45; u.by.spine2.rotation.x=Lr*.3; u.upper.rotation.x=Lr*.25;
     u.by.neck.rotation.x=u.head.rotation.x*.4; u.head.rotation.x*=.6; u.by.neck.rotation.y=u.head.rotation.y*.4; u.head.rotation.y*=.6;
     u.by.footL.rotation.x=-u.legs[0].rotation.x*.3-u.knees[0].rotation.x*.2; u.by.footR.rotation.x=-u.legs[1].rotation.x*.3-u.knees[1].rotation.x*.2;
-    var curl=pose==='attack'?1.25:(pose==='walk'?.35:.25);
+    var curl=pose==='attack'?1.25:(pose==='walk'?.35:.25), grip=u.parts.cane&&dressed&&pose!=='hands';
     ['L','R'].forEach(function(L,si){ var sg=si?-1:1;
-      ['idx','mid','rng','pnk'].forEach(function(f,fi){ var c=pose==='hands'?(.6+.6*Math.sin(t*5-fi*.8)):curl; for(var k=0;k<3;k++) u.by[f+k+L].rotation.z=sg*c*(k?1.1:.9); });
+      ['idx','mid','rng','pnk'].forEach(function(f,fi){ var c=pose==='hands'?(.6+.6*Math.sin(t*5-fi*.8)):(grip&&L==='R'?1.3:curl); for(var k=0;k<3;k++) u.by[f+k+L].rotation.z=sg*c*(k?1.1:.9); });
       var tc=pose==='hands'?(.4+.4*Math.sin(t*5+1)):curl*.6; for(var k2=0;k2<3;k2++){ u.by['thb'+k2+L].rotation.x=-tc*.5; u.by['thb'+k2+L].rotation.z=sg*tc*.4; }
       u.by['hand'+L].rotation.z=pose==='hands'?sg*.25*Math.sin(t*2.5):0; });
     if(pose==='hands'){ u.arms[0].rotation.set(-.9,0,-.3); u.elbows[0].rotation.x=-1.2; u.arms[1].rotation.set(-.9,0,.3); u.elbows[1].rotation.x=-1.2; }
