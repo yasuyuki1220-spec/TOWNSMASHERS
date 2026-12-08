@@ -1,0 +1,176 @@
+# Human body with a full skeleton (52 joints incl. fingers), skinned. Clothes come later as separate skinned meshes.
+#   python3 tools/body.py <name> <out.js|-> [preview_prefix]
+import bpy, bmesh, math, json, base64, struct, sys, os
+from mathutils import Vector, Matrix
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from bl_lib import cap, ell, chain, tor, RY, RZ   # (importing bl_lib resets the scene, so do it first)
+PI = math.pi
+def g2b(v): return Vector((v[0], -v[2], v[1]))
+def b2g(v): return (v[0], v[2], -v[1])
+MB_K = .555        # metaball surface radius / element radius (threshold .6, stiffness 2)
+
+class Body:
+    def __init__(self, name):
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        self.name = name; self.J = {}; self.order = []; self.ends = {}; self.pieces = []; self.rigid = []
+    # ---------------- skeleton ----------------
+    def joint(self, n, par, p, end=None):
+        self.J[n] = dict(n=n, par=par, p=tuple(p)); self.order.append(n)
+        if end is not None: self.ends[n] = tuple(end)
+    def seg(self, n):
+        p = Vector(self.J[n]['p'])
+        if n in self.ends: return p, Vector(self.ends[n])
+        kids = [k for k in self.order if self.J[k]['par'] == n]
+        if kids: return p, Vector(self.J[kids[0]]['p']) if len(kids) == 1 else p + (sum((Vector(self.J[k]['p']) for k in kids), Vector()) / len(kids) - p)
+        return p, p + Vector((0, -.02, 0))
+    # ---------------- skin pieces ----------------
+    def metaball(self, allowed, col, res=.017):
+        nm = 'piece%c' % (65 + len(self.pieces))   # distinct base names: Blender merges metaballs that share one
+        mb = bpy.data.metaballs.new(nm); mb.resolution = res; mb.render_resolution = res; mb.threshold = .6
+        ob = bpy.data.objects.new(nm, mb); bpy.context.scene.collection.objects.link(ob)
+        P = dict(kind='mb', ob=ob, allowed=allowed, col=col); self.pieces.append(P); return P
+    def ball(self, P, c, r):
+        e = P['ob'].data.elements.new(); e.type = 'BALL'; e.co = g2b(c); e.radius = r / MB_K; e.stiffness = 2
+    def ellip(self, P, c, r, rot=None):
+        e = P['ob'].data.elements.new(); e.type = 'ELLIPSOID'; e.co = g2b(c); m = max(r); e.radius = m / MB_K
+        e.size_x, e.size_y, e.size_z = r[0] / m, r[2] / m, r[1] / m; e.stiffness = 2
+        if rot: e.rotation = rot.to_quaternion()
+    def capsule(self, P, a, b, r):
+        a = g2b(a); b = g2b(b); e = P['ob'].data.elements.new(); e.type = 'CAPSULE'; e.co = (a + b) / 2; e.radius = r / MB_K
+        e.size_x = (b - a).length / 2; e.rotation = Vector((1, 0, 0)).rotation_difference(b - a); e.stiffness = 2
+    def taper(self, P, a, b, r0, r1, n=4):
+        a = Vector(a); b = Vector(b)
+        for i in range(n): t0, t1 = i / n, (i + 1) / n; self.capsule(P, a.lerp(b, t0), a.lerp(b, t1), r0 + (r1 - r0) * (i + .5) / n)
+    def mesh(self, allowed, col, verts, faces):
+        self.pieces.append(dict(kind='mesh', verts=verts, faces=faces, allowed=allowed, col=col))
+    def part(self, joint, col, shape, name=None):   # rigid piece riding on a joint (face, hair...)
+        self.rigid.append(dict(joint=joint, col=col, shape=shape, name=name or joint))
+
+    # ---------------- weights + export ----------------
+    def build(self):
+        dg = bpy.context.evaluated_depsgraph_get()
+        P_, N_, C_, I_, SI, SW = [], [], [], [], [], []
+        segs = {n: self.seg(n) for n in self.order}; idx = {n: i for i, n in enumerate(self.order)}
+        for pc in self.pieces:
+            if pc['kind'] == 'mb':
+                src = pc['ob'].evaluated_get(dg).to_mesh(); me = bpy.data.meshes.new('mbm')
+                bm = bmesh.new(); bm.from_mesh(src); bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-5)
+                for _ in range(4): bmesh.ops.smooth_vert(bm, verts=bm.verts, factor=.5, use_axis_x=True, use_axis_y=True, use_axis_z=True)
+                bm.to_mesh(me); bm.free(); me.update()
+                vs = [b2g(v.co) for v in me.vertices]; ns = [b2g(v.normal) for v in me.vertices]
+                me.calc_loop_triangles(); tris = [tuple(t.vertices) for t in me.loop_triangles]
+            else:
+                me = bpy.data.meshes.new('m'); me.from_pydata([g2b(v) for v in pc['verts']], [], pc['faces']); me.update()
+                bm = bmesh.new(); bm.from_mesh(me); bmesh.ops.recalc_face_normals(bm, faces=bm.faces); bm.to_mesh(me); bm.free(); me.update()
+                vs = [b2g(v.co) for v in me.vertices]; ns = [b2g(v.normal) for v in me.vertices]; me.calc_loop_triangles(); tris = [tuple(t.vertices) for t in me.loop_triangles]
+            base = len(P_) // 3
+            for v, n in zip(vs, ns):
+                P_ += list(v); N_ += list(n)
+                c = pc['col'](v) if callable(pc['col']) else pc['col']; C_ += [(c >> 16) & 255, (c >> 8) & 255, c & 255]
+                pv = Vector(v); ws = []
+                for bn in pc['allowed']:
+                    a, b = segs[bn]; ab = b - a; t = 0 if ab.length < 1e-6 else max(0, min(1, (pv - a).dot(ab) / ab.length_squared))
+                    d = (a + ab * t - pv).length; ws.append((1 / (d + .012) ** 5, idx[bn]))
+                ws.sort(reverse=True); ws = ws[:4]; tot = sum(w for w, _ in ws)
+                q = [round(w / tot * 255) for w, _ in ws]; q[0] += 255 - sum(q)
+                while len(ws) < 4: ws.append((0, 0)); q.append(0)
+                SI += [i for _, i in ws]; SW += q
+            for t in tris: I_ += [base + t[0], base + t[1], base + t[2]]
+        assert len(P_) // 3 < 65536, len(P_) // 3
+        S = math.ceil(max(abs(c) for c in P_) * 1.1 * 2) / 2
+        b64 = lambda fmt, a: base64.b64encode(struct.pack('<%d%s' % (len(a), fmt), *a)).decode()
+        out = dict(type='skin', s=S, joints=[dict(n=n, par=self.J[n]['par'], p=[round(c, 4) for c in self.J[n]['p']]) for n in self.order],
+                   skin=dict(p=b64('h', [round(c / S * 32767) for c in P_]), n=b64('b', [round(max(-1, min(1, c)) * 127) for c in N_]), c=b64('B', C_), i=b64('H', I_), si=b64('B', SI), sw=b64('B', SW)),
+                   parts={}, att={}, pos={})
+        for r in self.rigid:   # rigid parts: positions relative to their joint
+            jp = self.J[r['joint']]['p']; vs, fs = r['shape']; key = r['name']
+            g = out['parts'].setdefault(key, []); out['att'][key] = [r['joint']]
+            me = bpy.data.meshes.new('r'); me.from_pydata([g2b(v) for v in vs], [], fs); me.update()
+            bm = bmesh.new(); bm.from_mesh(me); bmesh.ops.recalc_face_normals(bm, faces=bm.faces); bm.to_mesh(me); bm.free()
+            me.shade_smooth(); me.update(); me.calc_loop_triangles(); cn = me.corner_normals
+            hx, kind, op = r['col'] if isinstance(r['col'], tuple) else (r['col'], 'l', 1.0)
+            PP, NN, II, mp = [], [], [], {}
+            for t in me.loop_triangles:
+                for li in t.loops:
+                    p = b2g(me.vertices[me.loops[li].vertex_index].co); n = b2g(cn[li].vector); p = tuple(round(p[k] - jp[k], 4) for k in range(3))
+                    kk = (p, tuple(round(c, 1) for c in n)); ix = mp.get(kk)
+                    if ix is None: ix = len(PP) // 3; mp[kk] = ix; PP += [round(c / S * 32767) for c in p]; NN += [round(max(-1, min(1, c)) * 127) for c in n]
+                    II.append(ix)
+            g.append(dict(c=hx, k=kind, o=op, p=b64('h', PP), n=b64('b', NN), i=b64('H', II)))
+        print('%s: %d joints, %d skin verts, %d tris, %d KB' % (self.name, len(self.order), len(P_) // 3, len(I_) // 3, len(json.dumps(out)) // 1024))
+        return out
+
+# ======================================================================
+def human(name, H=1.0, skin=0xf0c4a0, under=0x4a5260, belly=1.0, hunch=.0, head=1.0):
+    """Generic adult body. Coordinates in metres, feet at y=0, facing +z, arms hanging at the sides."""
+    b = Body(name); k = H
+    J = lambda x, y, z: (x * k, y * k, z * k)
+    b.joint('hips', None, J(0, .92, 0)); b.joint('spine1', 'hips', J(0, 1.0, -.005)); b.joint('spine2', 'spine1', J(0, 1.12, -.012)); b.joint('chest', 'spine2', J(0, 1.24, -.018))
+    b.joint('neck', 'chest', J(0, 1.39, -.012)); b.joint('head', 'neck', J(0, 1.47, 0), end=J(0, 1.8, .02))
+    for s, L in ((-1, 'L'), (1, 'R')):
+        b.joint('clav' + L, 'chest', J(s * .03, 1.36, .01)); b.joint('uparm' + L, 'clav' + L, J(s * .19, 1.35, -.02)); b.joint('farm' + L, 'uparm' + L, J(s * .215, 1.08, -.03))
+        b.joint('hand' + L, 'farm' + L, J(s * .23, .83, -.012), end=J(s * .234, .748, 0))
+        for f, z, lens in (('idx', .027, (.04, .026, .02)), ('mid', .009, (.044, .028, .021)), ('rng', -.01, (.04, .026, .02)), ('pnk', -.027, (.032, .02, .017))):
+            y = .748; par = 'hand' + L
+            for i, ln in enumerate(lens):
+                n = '%s%d%s' % (f, i, L); b.joint(n, par, J(s * .235, y, z), end=J(s * .236, y - ln, z) if i == 2 else None); par = n; y -= ln
+        par = 'hand' + L
+        for i, p in enumerate(((.222, .802, .026), (.226, .773, .05), (.23, .748, .064))):
+            n = 'thb%d%s' % (i, L); b.joint(n, par, J(s * p[0], p[1], p[2]), end=J(s * .233, .73, .072) if i == 2 else None); par = n
+        b.joint('thigh' + L, 'hips', J(s * .09, .88, 0)); b.joint('shin' + L, 'thigh' + L, J(s * .095, .48, .012)); b.joint('foot' + L, 'shin' + L, J(s * .1, .09, -.008))
+        b.joint('toes' + L, 'foot' + L, J(s * .1, .028, .12), end=J(s * .1, .025, .19))
+    under_c = lambda v: under if (.8 * k < v[1] < .975 * k) else skin
+    # trunk + head
+    T = b.metaball(['hips', 'spine1', 'spine2', 'chest', 'neck', 'head', 'clavL', 'clavR', 'uparmL', 'uparmR', 'thighL', 'thighR'], under_c)
+    b.ellip(T, J(0, .9, 0), (.165 * k, .11 * k, .12 * k)); b.ellip(T, J(0, 1.03, .02 + .02 * belly), (.158 * k, .14 * k, (.13 + .03 * belly) * k)); b.ellip(T, J(0, 1.1, -.03), (.148 * k, .12 * k, .1 * k))
+    b.ellip(T, J(0, 1.245, -.012), (.172 * k, .13 * k, .118 * k)); b.ellip(T, J(0, 1.2, .07), (.13 * k, .08 * k, .06 * k))
+    for s in (-1, 1):
+        b.ball(T, J(s * .066, .86, -.06), .086 * k); b.ball(T, J(s * .188, 1.33, -.02), .064 * k); b.ellip(T, J(s * .09, 1.365, -.02), (.085 * k, .042 * k, .06 * k))
+        b.ellip(T, J(s * .085, 1.27, .06), (.075 * k, .06 * k, .04 * k))
+    b.capsule(T, J(0, 1.3, -.012), J(0, 1.52, .0), .056 * k)
+    hk = k * head
+    hc = (0, 1.47 * k + .14 * hk, .02 * k)
+    b.ellip(T, hc, (.152 * hk, .168 * hk, .158 * hk)); b.ellip(T, (0, hc[1] - .075 * hk, hc[2] + .045 * hk), (.118 * hk, .085 * hk, .1 * hk))
+    b.ball(T, (0, hc[1] - .01 * hk, hc[2] + .16 * hk), .033 * hk)
+    for s in (-1, 1): b.ellip(T, (s * .153 * hk, hc[1], hc[2] - .01 * hk), (.02 * hk, .045 * hk, .03 * hk))
+    b.hc = hc; b.hk = hk
+    for s, L in ((-1, 'L'), (1, 'R')):
+        P = lambda n: b.J[n + L]['p']
+        A = b.metaball(['clav' + L, 'uparm' + L, 'farm' + L, 'hand' + L], skin)
+        b.taper(A, P('uparm'), P('farm'), .05 * k, .042 * k, 3); b.ellip(A, Vector(P('uparm')).lerp(Vector(P('farm')), .45), (.05 * k, .08 * k, .052 * k)); b.ball(A, P('farm'), .041 * k)
+        b.taper(A, P('farm'), P('hand'), .043 * k, .03 * k, 3); b.ellip(A, Vector(P('farm')).lerp(Vector(P('hand')), .3), (.045 * k, .07 * k, .046 * k)); b.ball(A, P('hand'), .03 * k)
+        b.ellip(A, (s * .233 * k, .79 * k, -.002 * k), (.021 * k, .046 * k, .043 * k))
+        for f in ('idx', 'mid', 'rng', 'pnk', 'thb'):
+            names = ['%s%d%s' % (f, i, L) for i in range(3)]; r = (.012 if f == 'thb' else .0105) * k
+            for nm in names:
+                a, e = b.seg(nm); v, fc = cap(tuple(a), tuple(e), r, r * .93, 8, 2); b.mesh(names + ['hand' + L], skin, v, fc)
+        G = b.metaball(['hips', 'thigh' + L, 'shin' + L, 'foot' + L, 'toes' + L], under_c)
+        b.taper(G, P('thigh'), P('shin'), .078 * k, .055 * k, 4); b.ellip(G, Vector(P('thigh')).lerp(Vector(P('shin')), .3), (.08 * k, .13 * k, .085 * k)); b.ball(G, P('shin'), .052 * k)
+        b.taper(G, P('shin'), P('foot'), .05 * k, .034 * k, 4); b.ellip(G, (s * .096 * k, .34 * k, -.012 * k), (.05 * k, .1 * k, .055 * k)); b.ball(G, P('foot'), .036 * k)
+        b.ellip(G, (s * .1 * k, .045 * k, .045 * k), (.046 * k, .036 * k, .1 * k)); b.ball(G, (s * .1 * k, .045 * k, -.025 * k), .036 * k); b.ellip(G, (s * .1 * k, .028 * k, .145 * k), (.045 * k, .024 * k, .05 * k))
+    return b
+
+def jiji_body():
+    b = human('jiji_body', 1.0, skin=0xf0c4a0, under=0x5a6470, belly=1.4, head=1.25)
+    hc, hk = b.hc, b.hk; HAIR = 0xf6f5ef
+    E = lambda x, y, z: (x * hk, hc[1] + y * hk, hc[2] + z * hk)
+    for s, nm in ((-1, 'eyeL'), (1, 'eyeR')):
+        b.part('head', 0x15151c, ell(E(s * .055, .025, .145), (.017 * hk, .022 * hk, .01 * hk), 12, 8, RY(s * .4)), nm)
+        b.part('head', (0xffffff, 'b', 1.0), ell(E(s * .05, .033, .153), (.006 * hk, .006 * hk, .004 * hk), 6, 4), nm)
+        b.part('head', HAIR, ell(E(s * .06, .068, .14), (.05 * hk, .02 * hk, .025 * hk), 10, 6, RY(s * .45) @ RZ(-s * .3)))
+        b.part('head', HAIR, ell(E(s * .05, -.06, .155), (.058 * hk, .028 * hk, .03 * hk), 10, 6, RY(s * .35) @ RZ(s * .35)))
+    b.part('head', 0xe8a484, ell(E(0, -.005, .17), (.032 * hk, .03 * hk, .03 * hk), 10, 6))
+    for row, (y, R) in enumerate(((.0, .15), (-.05, .14))):
+        pts = [E(math.cos(t) * R, y + .01 * math.sin(i * 2.1), -math.sin(t) * R * 1.03 - .005) for i, t in enumerate([math.radians(-25 + j * 230 / 14) for j in range(15)])]
+        for a, e in zip(pts, pts[1:]): b.part('head', HAIR, cap(a, e, .042 * hk, .042 * hk, 8, 2))
+    return b
+
+def preview(b, prefix):
+    """Build a Blender armature + skinned mesh from the data, pose it a little, render with Cycles."""
+    pass
+
+if __name__ == '__main__':
+    name = sys.argv[1]; out = sys.argv[2]
+    b = {'jiji': jiji_body}[name]()
+    D = b.build()
+    if out != '-': open(out, 'w').write('var BODY=' + json.dumps({name + '_body': D}, separators=(',', ':')) + ';\n')
