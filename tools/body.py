@@ -8,12 +8,13 @@ from bl_lib import cap, ell, chain, tor, RY, RZ   # (importing bl_lib resets the
 PI = math.pi
 def g2b(v): return Vector((v[0], -v[2], v[1]))
 def b2g(v): return (v[0], v[2], -v[1])
+G2B = Matrix(((1, 0, 0), (0, 0, -1), (0, 1, 0)))   # game -> Blender axes
 MB_K = .555        # metaball surface radius / element radius (threshold .6, stiffness 2)
 
 class Body:
     def __init__(self, name):
         bpy.ops.wm.read_factory_settings(use_empty=True)
-        self.name = name; self.J = {}; self.order = []; self.ends = {}; self.pieces = []; self.rigid = []
+        self.name = name; self.J = {}; self.order = []; self.ends = {}; self.pieces = []; self.rigid = []; self.pivots = {}
     # ---------------- skeleton ----------------
     def joint(self, n, par, p, end=None):
         self.J[n] = dict(n=n, par=par, p=tuple(p)); self.order.append(n)
@@ -30,15 +31,15 @@ class Body:
         mb = bpy.data.metaballs.new(nm); mb.resolution = res; mb.render_resolution = res; mb.threshold = .6
         ob = bpy.data.objects.new(nm, mb); bpy.context.scene.collection.objects.link(ob)
         P = dict(kind='mb', ob=ob, allowed=allowed, col=col); self.pieces.append(P); return P
-    def ball(self, P, c, r):
-        e = P['ob'].data.elements.new(); e.type = 'BALL'; e.co = g2b(c); e.radius = r / MB_K; e.stiffness = 2
-    def ellip(self, P, c, r, rot=None):
+    def ball(self, P, c, r, neg=False, st=2):
+        e = P['ob'].data.elements.new(); e.type = 'BALL'; e.co = g2b(c); e.radius = r / MB_K; e.stiffness = st; e.use_negative = neg
+    def ellip(self, P, c, r, rot=None, neg=False, st=2):
         e = P['ob'].data.elements.new(); e.type = 'ELLIPSOID'; e.co = g2b(c); m = max(r); e.radius = m / MB_K
-        e.size_x, e.size_y, e.size_z = r[0] / m, r[2] / m, r[1] / m; e.stiffness = 2
-        if rot: e.rotation = rot.to_quaternion()
-    def capsule(self, P, a, b, r):
+        e.size_x, e.size_y, e.size_z = r[0] / m, r[2] / m, r[1] / m; e.stiffness = st; e.use_negative = neg
+        if rot: e.rotation = (G2B @ rot.to_3x3() @ G2B.inverted()).to_quaternion()
+    def capsule(self, P, a, b, r, neg=False, st=2):
         a = g2b(a); b = g2b(b); e = P['ob'].data.elements.new(); e.type = 'CAPSULE'; e.co = (a + b) / 2; e.radius = r / MB_K
-        e.size_x = (b - a).length / 2; e.rotation = Vector((1, 0, 0)).rotation_difference(b - a); e.stiffness = 2
+        e.size_x = (b - a).length / 2; e.rotation = Vector((1, 0, 0)).rotation_difference(b - a); e.stiffness = st; e.use_negative = neg
     def taper(self, P, a, b, r0, r1, n=4):
         a = Vector(a); b = Vector(b)
         for i in range(n): t0, t1 = i / n, (i + 1) / n; self.capsule(P, a.lerp(b, t0), a.lerp(b, t1), r0 + (r1 - r0) * (i + .5) / n)
@@ -90,8 +91,9 @@ class Body:
         out = dict(type='skin', s=S, joints=[dict(n=n, par=self.J[n]['par'], p=[round(c, 4) for c in self.J[n]['p']]) for n in self.order],
                    skin=dict(p=b64('h', [round(c / S * 32767) for c in P_]), n=b64('b', [round(max(-1, min(1, c)) * 127) for c in N_]), c=b64('B', C_), i=b64('H', I_), si=b64('B', SI), sw=b64('B', SW)),
                    parts={}, att={}, pos={})
-        for r in self.rigid:   # rigid parts: positions relative to their joint
+        for r in self.rigid:   # rigid parts: positions relative to their joint (eyes and lids pivot on the eye centre)
             jp = self.J[r['joint']]['p']; vs, fs = r['shape']; key = r['name']
+            if key in self.pivots: piv = self.pivots[key]; out['pos'][key] = [round(piv[k] - jp[k], 4) for k in range(3)]; jp = piv
             g = out['parts'].setdefault(key, []); out['att'][key] = [r['joint']]
             me = bpy.data.meshes.new('r'); me.from_pydata([g2b(v) for v in vs], [], fs); me.update()
             bm = bmesh.new(); bm.from_mesh(me); bmesh.ops.recalc_face_normals(bm, faces=bm.faces); bm.to_mesh(me); bm.free()
@@ -109,6 +111,77 @@ class Body:
         return out
 
 # ======================================================================
+def head_piece(b, hc, hk, skin, lip=0xc98a78, iris=0x6b4a32, old=True):
+    """Head with carved eye sockets, a nose with nostrils, lips, ears, cheeks and an old man's bags and folds."""
+    C = Vector(hc); RAD = Vector((.152 * hk, .168 * hk, .158 * hk))
+    def fz(x, y):   # front of the cranium ellipsoid
+        q = 1 - (x / RAD.x) ** 2 - ((y - C.y) / RAD.y) ** 2; return C.z + RAD.z * math.sqrt(max(0, q))
+    X = lambda x, y, dz=0: (x * hk, C.y + y * hk, fz(x * hk, C.y + y * hk) + dz * hk)
+    mouth_y = -.068
+    def col(v):
+        x, y, z = v; ry = (y - C.y) / hk
+        if abs(x) < .03 * hk and abs(ry - mouth_y) < .012 and z > C.z + .1 * hk: return lip
+        return skin
+    Hd = b.metaball(['head', 'neck'], col, res=.0075)
+    b.ellip(Hd, hc, tuple(RAD)); b.ellip(Hd, (0, C.y - .075 * hk, C.z + .045 * hk), (.118 * hk, .085 * hk, .1 * hk))
+    b.ellip(Hd, X(0, -.11, -.035), (.05 * hk, .035 * hk, .04 * hk))                                   # chin
+    b.capsule(Hd, X(-.07, .062, -.01), X(.07, .062, -.01), .018 * hk)                                # brow ridge
+    for s in (-1, 1):
+        b.ellip(Hd, X(s * .085, -.018, -.03), (.042 * hk, .03 * hk, .03 * hk))                         # cheekbones
+        b.ellip(Hd, X(s * .1, -.07, -.045), (.05 * hk, .045 * hk, .04 * hk))                           # sagging cheeks
+        b.ellip(Hd, X(s * .062, .03, -.004), (.026 * hk, .02 * hk, .02 * hk), neg=True)                # eye sockets
+        if old: b.ellip(Hd, X(s * .062, -.0, -.006), (.022 * hk, .009 * hk, .012 * hk))               # bags under the eyes
+        b.capsule(Hd, X(s * .03, -.03, .0), X(s * .055, -.08, -.012), .005 * hk, neg=True)             # nasolabial folds
+    # nose: bridge, tip, wings, nostrils
+    b.capsule(Hd, X(0, .045, -.012), X(0, -.0, .012), .011 * hk)
+    b.ball(Hd, X(0, -.012, .03), .024 * hk); b.ball(Hd, X(0, -.025, .02), .016 * hk)
+    for s in (-1, 1):
+        b.ball(Hd, X(s * .022, -.024, .008), .014 * hk); b.ellip(Hd, X(s * .011, -.034, .02), (.006 * hk, .004 * hk, .007 * hk), neg=True, st=3)
+    # lips and mouth line
+    b.capsule(Hd, X(-.026, mouth_y + .007, .004), X(.026, mouth_y + .007, .004), .007 * hk)
+    b.capsule(Hd, X(-.024, mouth_y - .008, .002), X(.024, mouth_y - .008, .002), .0085 * hk)
+    b.capsule(Hd, X(-.03, mouth_y, .01), X(.03, mouth_y, .01), .0028 * hk, neg=True, st=3)
+    b.ellip(Hd, X(0, mouth_y + .02, .004), (.006 * hk, .01 * hk, .004 * hk), neg=True, st=3)          # philtrum
+    # ears: helix rim, antihelix, bowl, long lobe
+    ears = []
+    for s in (-1, 1):
+        ec = Vector((s * (RAD.x - .006 * hk), C.y + .0 * hk, C.z - .012 * hk)); ears.append(ec)
+        nrm = Vector((s, 0, .3)).normalized(); fwd = Vector((0, 0, 1)) - nrm * nrm.z; fwd.normalize(); up = Vector((0, 1, 0))
+        E = lambda u, v, w=0: tuple(ec + fwd * u * hk + up * v * hk + nrm * w * hk)
+        rim = [E(math.cos(t) * .02 - .004, math.sin(t) * .034 + .004, .012 + .006 * math.sin(t)) for t in [math.radians(a) for a in range(-80, 200, 20)]]
+        for a, e in zip(rim, rim[1:]): b.capsule(Hd, a, e, .0055 * hk)
+        anti = [E(math.cos(t) * .01 - .004, math.sin(t) * .02 + .006, .011) for t in [math.radians(a) for a in range(-40, 140, 30)]]
+        for a, e in zip(anti, anti[1:]): b.capsule(Hd, a, e, .0035 * hk)
+        b.ellip(Hd, E(-.004, -.002, .004), (.014 * hk, .018 * hk, .008 * hk)); b.ellip(Hd, E(-.006, -.004, .012), (.008 * hk, .01 * hk, .006 * hk), neg=True, st=3)
+        b.ellip(Hd, E(-.006, -.038, .008), (.01 * hk, .014 * hk, .006 * hk)); b.ball(Hd, E(.012, -.004, .008), .005 * hk)   # lobe, tragus
+    # eyeballs and lids are rigid parts on the head bone (the lids blink)
+    eyes = []
+    for s, L in ((-1, 'L'), (1, 'R')):
+        c = Vector(X(s * .062, .03, -.011)); eyes.append(c); r = .0155 * hk; R = RY(s * .12)
+        b.part('head', 0xf3efe6, ell(tuple(c), r, 16, 12), 'eye' + L)
+        q = lambda v: tuple(c + R @ Vector(v))
+        b.part('head', iris, ell(q((0, 0, r * .93)), (r * .55, r * .55, r * .14), 14, 6, R), 'eye' + L)
+        b.part('head', 0x0c0c10, ell(q((0, 0, r * 1.02)), (r * .24, r * .24, r * .08), 10, 4, R), 'eye' + L)
+        b.part('head', (0xffffff, 'b', 1.0), ell(q((-r * .25, r * .28, r * 1.07)), (r * .12, r * .12, r * .04), 6, 3, R), 'eye' + L)
+        # upper lid: a cap of a slightly bigger sphere over the top of the eyeball, tilted so it covers the top 40%
+        lid = []
+        for i in range(9):
+            el = math.radians(20 + i * 10)
+            for k in range(17):
+                az = math.radians(-100 + k * 12.5); lid.append(tuple(c + R @ Vector((r * 1.12 * math.cos(el) * math.sin(az), r * 1.12 * math.sin(el), r * 1.12 * math.cos(el) * math.cos(az)))))
+        lf = [(i * 17 + k, i * 17 + k + 1, (i + 1) * 17 + k + 1, (i + 1) * 17 + k) for i in range(8) for k in range(16)]
+        b.part('head', skin, (lid, lf), 'lid' + L)
+        lash = [tuple(c + R @ Vector((r * 1.15 * math.cos(math.radians(22)) * math.sin(math.radians(a)), r * 1.15 * math.sin(math.radians(22)), r * 1.15 * math.cos(math.radians(22)) * math.cos(math.radians(a))))) for a in range(-95, 96, 19)]
+        for a2, e2 in zip(lash, lash[1:]): b.part('head', 0x6a5a50, cap(a2, e2, .0011 * hk, .0011 * hk, 5, 1), 'lid' + L)
+        low = []
+        for i in range(4):
+            el = math.radians(-20 - i * 10)
+            for k in range(13):
+                az = math.radians(-75 + k * 12.5); low.append(tuple(c + R @ Vector((r * 1.1 * math.cos(el) * math.sin(az), r * 1.1 * math.sin(el), r * 1.1 * math.cos(el) * math.cos(az)))))
+        b.part('head', skin, (low, [(i * 13 + k, i * 13 + k + 1, (i + 1) * 13 + k + 1, (i + 1) * 13 + k) for i in range(3) for k in range(12)]), 'head')
+    for e, L in zip(eyes, 'LR'): b.pivots['eye' + L] = tuple(e); b.pivots['lid' + L] = tuple(e)
+    b.headp = Hd; b.ears = ears; b.eyes_c = eyes; b.RAD = RAD
+
 def human(name, H=1.0, skin=0xf0c4a0, under=0x4a5260, belly=1.0, hunch=.0, head=1.0):
     """Generic adult body. Coordinates in metres, feet at y=0, facing +z, arms hanging at the sides."""
     b = Body(name); k = H
@@ -138,10 +211,8 @@ def human(name, H=1.0, skin=0xf0c4a0, under=0x4a5260, belly=1.0, hunch=.0, head=
     b.capsule(T, J(0, 1.3, -.012), J(0, 1.52, .0), .056 * k)
     hk = k * head
     hc = (0, 1.47 * k + .14 * hk, .02 * k)
-    b.ellip(T, hc, (.152 * hk, .168 * hk, .158 * hk)); b.ellip(T, (0, hc[1] - .075 * hk, hc[2] + .045 * hk), (.118 * hk, .085 * hk, .1 * hk))
-    b.ball(T, (0, hc[1] - .01 * hk, hc[2] + .16 * hk), .033 * hk)
-    for s in (-1, 1): b.ellip(T, (s * .153 * hk, hc[1], hc[2] - .01 * hk), (.02 * hk, .045 * hk, .03 * hk))
     b.hc = hc; b.hk = hk; b.trunk = T
+    head_piece(b, hc, hk, skin)
     for s, L in ((-1, 'L'), (1, 'R')):
         P = lambda n: b.J[n + L]['p']
         A = b.metaball(['clav' + L, 'uparm' + L, 'farm' + L, 'hand' + L], skin)
@@ -190,7 +261,7 @@ def jiji_body():
     b = human('jiji_body', 1.0, skin=0xf0c4a0, under=0x5a6470, belly=1.4, head=1.25)
     hc, hk = b.hc, b.hk; R = random.Random(7); C = Vector(hc)
     E = lambda x, y, z: (x * hk, hc[1] + y * hk, hc[2] + z * hk)
-    bvh = b.surface(b.trunk)
+    bvh = b.surface(b.headp)
     def near(p):
         loc, n, _, _ = bvh.find_nearest(Vector(p)); n = Vector(n)
         if n.dot(loc - C) < 0: n = -n
@@ -212,6 +283,7 @@ def jiji_body():
         az = math.radians(R.uniform(60, 300)); el = R.uniform(-.45, .22) + .1 * math.cos(az)
         d0 = Vector((math.cos(el) * math.sin(az) * RAD.x, math.sin(el) * RAD.y, math.cos(el) * math.cos(az) * RAD.z))
         loc, n = near(C + d0); root = loc + n * .0015
+        if min((loc - e).length for e in b.ears) < .056 * hk: continue
         down = (Vector((0, -1, 0)) - n * n.dot(Vector((0, -1, 0)))).normalized(); back = (Vector((0, 0, -1)) - n * n.dot(Vector((0, 0, -1))))
         d = (down + back * .25 + n * R.uniform(.12, .3)).normalized()
         L = R.uniform(.03, .058) * hk * (1.2 if el < -.15 else 1)
@@ -231,21 +303,15 @@ def jiji_body():
             put(grow(loc + n * .001, d, R.uniform(.018, .034) * hk * (1 + t * .5), keep(.002), 4, .2 + t * .45, side * .2, R))
     # walrus moustache under the nose
     for i in range(1100):
-        t = R.uniform(-1, 1); x = t * .07 * hk; y = hc[1] + (-.03 - R.random() * .022 + .008 * (1 - abs(t))) * hk
+        t = R.uniform(-1, 1); x = t * .062 * hk; y = hc[1] + (-.03 - R.random() * .022 + .008 * (1 - abs(t))) * hk
         h = front(x, y)
         if not h: continue
         loc, n = h; side = Vector((1 if t > 0 else -1, 0, 0))
         d = (Vector((0, -1, 0)) + side * abs(t) * .7 + n * .45).normalized()
-        L = (.042 + .04 * abs(t) ** 1.4) * hk * R.uniform(.85, 1.1)
+        L = (.03 + .036 * abs(t) ** 1.4) * hk * R.uniform(.85, 1.1)
         put(grow(loc + n * .002, d, L, keep(.004), 6, .55 + .4 * abs(t), side * .1 + n * .1, R))
     for c, lines in buckets.items():
         if lines: b.part('head', c, strands_mesh(lines, .0017 * hk), 'hair')
-    for s, nm in ((-1, 'eyeL'), (1, 'eyeR')):
-        h = front(s * .055 * hk, hc[1] + .025 * hk); z = h[0].z - .004 if h else hc[2] + .145 * hk
-        b.part('head', 0x15151c, ell((s * .055 * hk, hc[1] + .025 * hk, z), (.017 * hk, .022 * hk, .01 * hk), 12, 8, RY(s * .4)), nm)
-        b.part('head', (0xffffff, 'b', 1.0), ell((s * .05 * hk, hc[1] + .033 * hk, z + .009), (.006 * hk, .006 * hk, .004 * hk), 6, 4), nm)
-    h = front(0, hc[1] - .005 * hk); nz = h[0].z if h else hc[2] + .17 * hk
-    b.part('head', 0xe8a484, ell((0, hc[1] - .005 * hk, nz + .005), (.032 * hk, .03 * hk, .03 * hk), 10, 6))
     return b
 
 def preview(b, prefix):

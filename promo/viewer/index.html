@@ -101,7 +101,7 @@ function buildSkin(key){
   var mat=new THREE.MeshLambertMaterial({vertexColors:true,skinning:true}), mesh=new THREE.SkinnedMesh(g,mat); mesh.castShadow=true; mesh.frustumCulled=false;
   mesh.add(bones[0]); body.add(mesh); outer.updateMatrixWorld(true); mesh.bind(new THREE.Skeleton(bones));
   var u={inner:inner,body:body,lean:by.spine1,upper:by.chest,head:by.head,legs:[by.thighL,by.thighR],knees:[by.shinL,by.shinR],arms:[by.uparmL,by.uparmR],elbows:[by.farmL,by.farmR],eyes:[],parts:{},J:{hunch:.24},key:key,skin:true,by:by,mesh:mesh,mat:mat};
-  Object.keys(D.att).forEach(function(pn){ D.att[pn].forEach(function(jn){ var gp=part(D,pn); by[jn].add(gp); (u.parts[pn]=u.parts[pn]||[]).push(gp); if(pn==='eyeL'||pn==='eyeR') u.eyes.push(gp); }); });
+  Object.keys(D.att).forEach(function(pn){ D.att[pn].forEach(function(jn){ var gp=part(D,pn); if(D.pos&&D.pos[pn]) gp.position.fromArray(D.pos[pn]); by[jn].add(gp); (u.parts[pn]=u.parts[pn]||[]).push(gp); if(pn==='eyeL'||pn==='eyeR') u.eyes.push(gp); }); });
   outer.userData=u; return outer;
 }
 function build(key){
@@ -163,7 +163,10 @@ function animate(u,t){
       u.by['hand'+L].rotation.z=pose==='hands'?sg*.25*Math.sin(t*2.5):0; });
     if(pose==='hands'){ u.arms[0].rotation.set(-.9,0,-.3); u.elbows[0].rotation.x=-1.2; u.arms[1].rotation.set(-.9,0,.3); u.elbows[1].rotation.x=-1.2; }
   }
-  var bl=((t+.7)%3.3)<.11?.1:(pose==='attack'?.75:1); u.eyes.forEach(function(e){ e.scale.y+=(bl-e.scale.y)*.45; });
+  var blink=((t+.7)%3.3)<.13;
+  if(u.parts.lidL){ var cl=blink?1.05:(pose==='attack'?.32:.08); [u.parts.lidL[0],u.parts.lidR[0]].forEach(function(l){ l.rotation.x+=(cl-l.rotation.x)*.5; });
+    var look=Math.sin(t*.7)*.25; u.eyes.forEach(function(e){ e.rotation.y=look; e.rotation.x=Math.sin(t*.45)*.08; }); }
+  else { var bl=blink?.1:(pose==='attack'?.75:1); u.eyes.forEach(function(e){ e.scale.y+=(bl-e.scale.y)*.45; }); }
   if(u.parts.beacon) u.parts.beacon[0].visible=Math.sin(t*6)>-.2;
 }
 // orbit
