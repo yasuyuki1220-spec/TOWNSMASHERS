@@ -46,12 +46,14 @@ class Body:
     def spring(self, n, par, p, end, stiff=.12, damp=.82, grav=.004):
         """A dangling joint simulated at runtime (hem, cuff...). Cloth near it is partly skinned to it."""
         self.joint(n, par, p, end); self.springs.append(dict(n=n, tail=[round(c, 4) for c in end], k=stiff, d=damp, g=grav))
-    def surface(self, P):
-        """BVH of a metaball piece's real surface (same smoothing as the export), in game coordinates."""
-        dg = bpy.context.evaluated_depsgraph_get(); src = P['ob'].evaluated_get(dg).to_mesh()
-        bm = bmesh.new(); bm.from_mesh(src); bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-5)
-        for _ in range(4): bmesh.ops.smooth_vert(bm, verts=bm.verts, factor=.5, use_axis_x=True, use_axis_y=True, use_axis_z=True)
-        vs = [Vector(b2g(v.co)) for v in bm.verts]; fs = [[v.index for v in f.verts] for f in bm.faces]; bm.free()
+    def surface(self, *Ps):
+        """BVH of metaball pieces' real surface (same smoothing as the export), in game coordinates."""
+        dg = bpy.context.evaluated_depsgraph_get(); vs, fs = [], []
+        for P in Ps:
+            src = P['ob'].evaluated_get(dg).to_mesh()
+            bm = bmesh.new(); bm.from_mesh(src); bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-5)
+            for _ in range(4): bmesh.ops.smooth_vert(bm, verts=bm.verts, factor=.5, use_axis_x=True, use_axis_y=True, use_axis_z=True)
+            o = len(vs); vs += [Vector(b2g(v.co)) for v in bm.verts]; fs += [[o + v.index for v in f.verts] for f in bm.faces]; bm.free()
         return BVHTree.FromPolygons(vs, fs)
     def mesh(self, allowed, col, verts, faces, cloth=False):
         self.pieces.append(dict(kind='mesh', verts=verts, faces=faces, allowed=allowed, col=col, cloth=cloth))
@@ -498,20 +500,25 @@ def wear_pants(b):
             k, a = J('shin' + L), J('foot' + L); ax = a - k; tt = (pv - k).dot(ax) / ax.length_squared
             if tt > .2 and (pv - (k + ax * max(0, min(1, tt)))).length < .12: return [('pant' + L, min(1, (tt - .2) / .7) * .35)]
         return []
-    b.cloth_src = ['hips', 'spine1', 'thighL', 'thighR', 'shinL', 'shinR', 'footL', 'footR']
-    Tr = b.metaball([], PANTS, res=.013, cloth=True); Tr['mix'] = pant_mix
-    b.ellip(Tr, (0, .94, .035), (.188, .11, .2)); b.ellip(Tr, (0, .88, -.02), (.18, .09, .16))
-    hems = []
-    for L, s in (('L', -1), ('R', 1)):
-        th, kn, an = J('thigh' + L), J('shin' + L), J('foot' + L); hem = an + Vector((0, .06, .005)); hems.append((hem, (an - kn).normalized(), s))
-        b.ball(Tr, (s * .066, .875, -.065), .1); b.taper(Tr, th + Vector((0, .04, 0)), kn, .102, .08, 4); b.ball(Tr, kn, .078); b.taper(Tr, kn, hem, .076, .07, 4)
-        for k in range(4): c = kn.lerp(hem, .72 + k * .08); b.capsule(Tr, tuple(c + Vector((-.08, 0, 0))), tuple(c + Vector((.08, -.012, .0))), .0045, neg=True, st=3)
-        b.capsule(Tr, tuple(kn + Vector((-.07, .03, -.06))), tuple(kn + Vector((.07, .03, -.06))), .006, neg=True, st=3)
-        b.capsule(Tr, tuple(th.lerp(kn, .35) + Vector((s * .02, 0, .09))), tuple(th.lerp(kn, .55) + Vector((-s * .03, -.03, .085))), .004, neg=True, st=3)
-    b.capsule(Tr, (0, .815, .0), (0, .05, .0), .036, neg=True, st=3)
+    b.cloth_src = ['hips', 'spine1', 'thighL', 'thighR']
+    Tr = b.metaball([], PANTS, res=.013, cloth=True)
+    b.ellip(Tr, (0, .94, .035), (.188, .11, .2)); b.ellip(Tr, (0, .885, -.02), (.18, .085, .16))
+    for s in (-1, 1): b.ball(Tr, (s * .066, .875, -.065), .1)
+    b.capsule(Tr, (0, .80, .0), (0, .7, .0), .05, neg=True, st=3)
     b.ellip(Tr, (0, WAIST + .26, .02), (.42, .25, .42), neg=True, st=4)          # cut the top off at the waist
+    hems = []; legs = []
+    for L, s in (('L', -1), ('R', 1)):
+        b.cloth_src = ['thigh' + L, 'shin' + L, 'foot' + L]
+        Lg = b.metaball([], PANTS, res=.013, cloth=True); Lg['mix'] = pant_mix; legs.append(Lg)
+        th, kn, an = J('thigh' + L), J('shin' + L), J('foot' + L); hem = an + Vector((0, .06, .005)); hems.append((hem, (an - kn).normalized(), s))
+        top = th + Vector((s * .008, .02, -.005))
+        b.taper(Lg, top, kn, .092, .08, 4); b.ball(Lg, kn, .078); b.taper(Lg, kn, hem, .076, .07, 4)
+        for k in range(4): c = kn.lerp(hem, .72 + k * .08); b.capsule(Lg, tuple(c + Vector((-.08, 0, 0))), tuple(c + Vector((.08, -.012, .0))), .0045, neg=True, st=3)
+        b.capsule(Lg, tuple(kn + Vector((-.07, .03, -.06))), tuple(kn + Vector((.07, .03, -.06))), .006, neg=True, st=3)
+        b.capsule(Lg, tuple(th.lerp(kn, .35) + Vector((s * .02, 0, .09))), tuple(th.lerp(kn, .55) + Vector((-s * .03, -.03, .085))), .004, neg=True, st=3)
+    b.cloth_src = ['hips', 'spine1', 'thighL', 'thighR', 'shinL', 'shinR', 'footL', 'footR']
     # details on the real trouser surface
-    tb = b.surface(Tr)
+    tb = b.surface(Tr, *legs)
     def hit(x, y, back=False):
         h = tb.ray_cast(Vector((x, y, -1.0 if back else 1.0)), Vector((0, 0, 1 if back else -1)))
         return None if h[0] is None else (Vector(h[0]), Vector(h[1]))
