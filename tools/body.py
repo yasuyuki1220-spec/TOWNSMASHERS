@@ -493,8 +493,6 @@ def wear_pants(b):
     J = lambda n: Vector(b.J[n]['p'])
     PANTS, SEAM, BELT, GOLD = 0x6a5440, 0x54412d, 0x3a2a1e, 0xe8c55a
     WAIST = 1.0
-    for L in 'LR':
-        k, a = J('shin' + L), J('foot' + L); b.spring('pant' + L, 'shin' + L, tuple(k.lerp(a, .3)), tuple(a + Vector((0, .05, .01))), .35, .7, .001)
     def pant_mix(pv):
         for L in 'LR':
             k, a = J('shin' + L), J('foot' + L); ax = a - k; tt = (pv - k).dot(ax) / ax.length_squared
@@ -509,7 +507,7 @@ def wear_pants(b):
     hems = []; legs = []
     for L, s in (('L', -1), ('R', 1)):
         b.cloth_src = ['thigh' + L, 'shin' + L, 'foot' + L]
-        Lg = b.metaball([], PANTS, res=.013, cloth=True); Lg['mix'] = pant_mix; legs.append(Lg)
+        Lg = b.metaball([], PANTS, res=.013, cloth=True); legs.append(Lg)   # no sway below the knee
         th, kn, an = J('thigh' + L), J('shin' + L), J('foot' + L); hem = an + Vector((0, .06, .005)); hems.append((hem, (an - kn).normalized(), s))
         top = th + Vector((s * .008, .02, -.005))
         b.taper(Lg, top, kn, .092, .08, 4); b.ball(Lg, kn, .078); b.taper(Lg, kn, hem, .076, .07, 4)
