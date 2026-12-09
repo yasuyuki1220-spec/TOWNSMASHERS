@@ -1,5 +1,5 @@
 {
-  "note": "edges over 2x rest length, largest stretch (m), lowest-foot height range (m); before = previous model without foot grounding, after = this commit",
+  "note": "edges over 2x rest length, largest stretch (m), lowest-foot height range (m); before = previous model without foot grounding, after = this commit; after_shoulders = shoulder helpers + shoulder cap on the arm",
   "before": {
     "idle": {
       "body_edges_over_2x": 12,
@@ -97,6 +97,58 @@
       "body_edges_over_2x": 103,
       "body_max_ratio": 4.817,
       "body_max_stretch_m": 0.0477,
+      "cloth_edges_over_2x": 0,
+      "cloth_max_ratio": 1.42,
+      "cloth_max_stretch_m": 0.007,
+      "foot_min_y_m": 0.0052,
+      "foot_max_of_lowest_m": 0.0052
+    }
+  },
+  "after_shoulders": {
+    "idle": {
+      "body_edges_over_2x": 0,
+      "body_max_ratio": 1.218,
+      "body_max_stretch_m": 0.0035,
+      "cloth_edges_over_2x": 0,
+      "cloth_max_ratio": 1.42,
+      "cloth_max_stretch_m": 0.007,
+      "foot_min_y_m": 0.0052,
+      "foot_max_of_lowest_m": 0.0052
+    },
+    "walk": {
+      "body_edges_over_2x": 0,
+      "body_max_ratio": 1.716,
+      "body_max_stretch_m": 0.0128,
+      "cloth_edges_over_2x": 14,
+      "cloth_max_ratio": 2.629,
+      "cloth_max_stretch_m": 0.0234,
+      "foot_min_y_m": -0.0013,
+      "foot_max_of_lowest_m": 0.007
+    },
+    "twirl": {
+      "body_edges_over_2x": 0,
+      "body_max_ratio": 1.716,
+      "body_max_stretch_m": 0.0128,
+      "cloth_edges_over_2x": 14,
+      "cloth_max_ratio": 2.629,
+      "cloth_max_stretch_m": 0.0234,
+      "foot_min_y_m": -0.0013,
+      "foot_max_of_lowest_m": 0.007
+    },
+    "attack": {
+      "body_edges_over_2x": 0,
+      "body_max_ratio": 1.736,
+      "body_max_stretch_m": 0.0095,
+      "cloth_edges_over_2x": 0,
+      "cloth_max_ratio": 1.626,
+      "cloth_max_stretch_m": 0.0102,
+      "foot_min_y_m": 0.0052,
+      "foot_max_of_lowest_m": 0.0052
+    },
+    "hands": {
+      "body_edges_over_2x": 0,
+      "body_max_ratio": 1.431,
+      "body_max_stretch_m": 0.0088,
       "cloth_edges_over_2x": 0,
       "cloth_max_ratio": 1.42,
       "cloth_max_stretch_m": 0.007,
