@@ -105,6 +105,7 @@ function buildSkin(key){
   if(D.cloth){ cmat=new THREE.MeshLambertMaterial({vertexColors:true,skinning:true}); cloth=new THREE.SkinnedMesh(skinGeo(D.cloth),cmat); cloth.castShadow=true; cloth.frustumCulled=false; body.add(cloth); outer.updateMatrixWorld(true); cloth.bind(skel,cloth.matrixWorld); }
   var u={cloth:cloth,cmat:cmat,idxDressed:idxDressed,idxAll:idxAll,inner:inner,body:body,lean:by.spine1,upper:by.chest,head:by.head,legs:[by.thighL,by.thighR],knees:[by.shinL,by.shinR],arms:[by.uparmL,by.uparmR],elbows:[by.farmL,by.farmR],eyes:[],parts:{},J:{hunch:.24},key:key,skin:true,by:by,mesh:mesh,mat:mat};
   Object.keys(D.att).forEach(function(pn){ D.att[pn].forEach(function(jn){ var gp=part(D,pn); if(D.pos&&D.pos[pn]) gp.position.fromArray(D.pos[pn]); by[jn].add(gp); (u.parts[pn]=u.parts[pn]||[]).push(gp); if(pn==='eyeL'||pn==='eyeR') u.eyes.push(gp); }); });
+  u.helpers=(D.helpers||[]).map(function(h){ return {b:by[h.n],src:by[h.src],k:h.k}; });
   u.springs=(D.springs||[]).map(function(sp){ var bo=by[sp.n], jp=bo.userData.p, tl=new THREE.Vector3(sp.tail[0]-jp[0],sp.tail[1]-jp[1],sp.tail[2]-jp[2]);
     return {b:bo,tl:tl,len:tl.length(),dir:tl.clone().normalize(),k:sp.k,d:sp.d,g:sp.g,p:null,q:null}; });
   outer.userData=u; return outer;
@@ -126,6 +127,8 @@ function stepSprings(root,u,dt){   // loose cloth: each spring joint's tip lags 
   });
 }
 var _gv=new THREE.Vector3();
+var _hq=new THREE.Quaternion();
+function driveHelpers(u){ (u.helpers||[]).forEach(function(h){ h.b.quaternion.copy(_hq.set(0,0,0,1)).slerp(h.src.quaternion,h.k); }); }
 function groundFeet(root,u){   // keep the lowest foot on the floor: no floating, no sinking
   if(!u.skin) return; root.updateMatrixWorld(true); var low=1e9;
   ['footL','footR','toesL','toesR'].forEach(function(n){ var b=u.by[n]; b.getWorldPosition(_gv); low=Math.min(low,_gv.y-b.userData.p[1]); });
@@ -220,7 +223,7 @@ function loop(now){
   var hb=cur&&cur.userData.head, hp=new THREE.Vector3(0,1.6,0); if(hb){ hb.getWorldPosition(hp); hp.y+=.16; }
   cf+=((face?1:0)-cf)*Math.min(1,dt*6); var ty=.95+(hp.y-.95)*cf, tz=hp.z*cf, dd=dist*(1-cf)+1.15*cf;
   cam.position.set(Math.sin(yaw)*dd*Math.cos(pitch),ty+Math.sin(pitch)*dd,tz+Math.cos(yaw)*dd*Math.cos(pitch)); cam.lookAt(0,ty,tz);
-  if(cur){ var tt=(now-t0)/1000; animate(cur.userData,tt); cur.rotation.y=pose==='twirl'?Math.sin(tt*2.6)*1.3:0; groundFeet(cur,cur.userData); stepSprings(cur,cur.userData,dt); }
+  if(cur){ var tt=(now-t0)/1000; animate(cur.userData,tt); if(cur.userData.skin){ ['uparmL','uparmR','farmL','farmR','thighL','thighR','shinL','shinR','clavL','clavR','spine1','spine2','chest','neck','head','footL','footR','handL','handR'].forEach(function(n){ var b=cur.userData.by[n]; if(b) b.quaternion.setFromEuler(b.rotation); }); driveHelpers(cur.userData); } cur.rotation.y=pose==='twirl'?Math.sin(tt*2.6)*1.3:0; groundFeet(cur,cur.userData); stepSprings(cur,cur.userData,dt); }
   R.render(scene,cam);
 }
 resize(); show(typeof BODY!=='undefined'?'jiji_body':'jiji'); requestAnimationFrame(loop);

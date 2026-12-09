@@ -20,6 +20,13 @@ def Rx(a): c, s = math.cos(a), math.sin(a); return np.array([[1, 0, 0], [0, c, -
 def Ry(a): c, s = math.cos(a), math.sin(a); return np.array([[c, 0, s], [0, 1, 0], [-s, 0, c]])
 def Rz(a): c, s = math.cos(a), math.sin(a); return np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]])
 def euler(x=0, y=0, z=0): return Rx(x) @ Ry(y) @ Rz(z)     # three.js 'XYZ'
+def frac_rot(M, k):
+    ang = math.acos(max(-1, min(1, (np.trace(M) - 1) / 2)))
+    if ang < 1e-8: return np.eye(3)
+    ax = np.array([M[2, 1] - M[1, 2], M[0, 2] - M[2, 0], M[1, 0] - M[0, 1]]) / (2 * math.sin(ang)); a = ang * k
+    K = np.array([[0, -ax[2], ax[1]], [ax[2], 0, -ax[0]], [-ax[1], ax[0], 0]]); return np.eye(3) + math.sin(a) * K + (1 - math.cos(a)) * K @ K
+import os
+CLAV = float(os.environ.get('CLAV', .2))
 HUNCH = .24
 GROUND = '--noground' not in sys.argv
 def pose(name, t):
@@ -47,9 +54,11 @@ def pose(name, t):
         if name == 'hands': r['hand' + L][2] = sg * .25 * math.sin(t * 2.5)
     if name == 'hands': r['uparmL'] = [-.9, 0, -.3]; r['farmL'][0] = -1.2; r['uparmR'] = [-.9, 0, .3]; r['farmR'][0] = -1.2
     for L in 'LR':
-        if r['uparm' + L][0] < 0: r['clav' + L][0] = r['uparm' + L][0] * .2; r['uparm' + L][0] *= .8
+        if r['uparm' + L][0] < 0: r['clav' + L][0] = r['uparm' + L][0] * CLAV; r['uparm' + L][0] *= 1 - CLAV
     yaw = math.sin(t * 2.6) * 1.3 if name == 'twirl' else 0
     R = {n: euler(*v) for n, v in r.items()}
+    for h in D.get('helpers', []):   # helper joints turn a fraction of their source joint (slerp from identity)
+        R[h['n']] = frac_rot(R[h['src']], float(os.environ.get('HELPER_K', h['k'])))
     if GROUND:   # same as the viewer: shift the body so the lowest foot joint is back at its rest height
         M = skin_mats(R, by, yaw); low = 1e9
         for n in ('footL', 'footR', 'toesL', 'toesR'):
@@ -76,7 +85,7 @@ def rest_len(p, E): return np.linalg.norm(p[E[:, 0]] - p[E[:, 1]], axis=1)
 bl, cll = rest_len(bp, BE), rest_len(cp, CE)
 bsl = bl < .15 * np.median(bl); csl = cll < .15 * np.median(cll) if len(cll) else np.zeros(0, bool)
 report = {}
-for name in ('idle', 'walk', 'twirl', 'attack', 'hands'):
+for name in os.environ.get('POSES', 'idle,walk,twirl,attack,hands').split(','):
     wb = np.ones(len(BE)); wc = np.ones(len(CE)); sb = np.zeros(len(BE)); sc_ = np.zeros(len(CE)); fz = []
     for f in range(66):
         t = f / 30; R, by, yaw = pose(name, t); M = skin_mats(R, by, yaw)

@@ -175,7 +175,7 @@ class Body:
         out = dict(type='skin', s=S, joints=[dict(n=n, par=self.J[n]['par'], p=[round(c, 4) for c in self.J[n]['p']]) for n in self.order],
                    skin=dict(p=b64('h', [round(c / S * 32767) for c in P_]), n=b64('b', [round(max(-1, min(1, c)) * 127) for c in N_]), c=b64('B', C_), i=b64('H', I_ if CA[0] else I0), i0=b64('H', I0), si=b64('B', SI), sw=b64('B', SW)),
                    cloth=None if not CA[0] else dict(p=b64('h', [round(c / S * 32767) for c in CA[0]]), n=b64('b', [round(max(-1, min(1, c)) * 127) for c in CA[1]]), c=b64('B', CA[2]), i=b64('H', CA[3]), si=b64('B', CA[4]), sw=b64('B', CA[5])),
-                   parts={}, att={}, pos={}, springs=self.springs)
+                   parts={}, att={}, pos={}, springs=self.springs, helpers=[dict(n=h, src=src_, k=kk) for h, src_, kk in getattr(self, 'helpers', [])])
         for r in self.rigid:   # rigid parts: positions relative to their joint (eyes and lids pivot on the eye centre)
             jp = self.J[r['joint']]['p']; vs, fs = r['shape']; key = r['name']
             if key in self.pivots: piv = self.pivots[key]; out['pos'][key] = [round(piv[k] - jp[k], 4) for k in range(3)]; jp = piv
@@ -285,18 +285,22 @@ def human(name, H=1.0, skin=0xf0c4a0, under=0x4a5260, belly=1.0, hunch=.0, head=
             n = 'thb%d%s' % (i, L); b.joint(n, par, J(s * p[0], p[1], p[2]), end=J(s * .233, .73, .072) if i == 2 else None); par = n
         b.joint('thigh' + L, 'hips', J(s * .09, .88, 0)); b.joint('shin' + L, 'thigh' + L, J(s * .095, .48, .012)); b.joint('foot' + L, 'shin' + L, J(s * .1, .09, -.008))
         b.joint('toes' + L, 'foot' + L, J(s * .1, .028, .12), end=J(s * .1, .025, .19))
+        # shoulder helper: sits on the shoulder joint and turns half as far as the upper arm, so the skin around
+        # the shoulder and armpit shares the rotation instead of being torn between chest and arm
+        up_, fa_ = Vector(J(s * .19, 1.35, -.02)), Vector(J(s * .215, 1.08, -.03))
+        b.joint('shh' + L, 'clav' + L, tuple(up_), end=tuple(up_ + (fa_ - up_) * .3)); b.helpers = getattr(b, 'helpers', []) + [('shh' + L, 'uparm' + L, .5)]
     under_c = lambda v: under if (.8 * k < v[1] < .975 * k) else skin
     # trunk + head
     def trunk_bones(pv):   # the torso only listens to the arms near the shoulders and to the thighs near the hips
         out = ['hips', 'spine1', 'spine2', 'chest', 'neck', 'head', 'clavL', 'clavR']
-        if pv.y > 1.22 * k: out += ['uparmL', 'uparmR']
+        if pv.y > 1.22 * k and os.environ.get('TRUNK_ARM', '0') == '1': out += ['uparmL', 'uparmR', 'shhL', 'shhR']
         if pv.y < .9 * k: out += ['thighL', 'thighR']
         return out
     T = b.metaball(trunk_bones, under_c)
     b.ellip(T, J(0, .9, 0), (.165 * k, .11 * k, .12 * k)); b.ellip(T, J(0, 1.03, .02 + .02 * belly), (.158 * k, .14 * k, (.13 + .03 * belly) * k)); b.ellip(T, J(0, 1.1, -.03), (.148 * k, .12 * k, .1 * k))
     b.ellip(T, J(0, 1.245, -.012), (.172 * k, .13 * k, .118 * k)); b.ellip(T, J(0, 1.2, .07), (.13 * k, .08 * k, .06 * k))
     for s in (-1, 1):
-        b.ball(T, J(s * .066, .86, -.06), .086 * k); b.ball(T, J(s * .188, 1.33, -.02), .064 * k); b.ellip(T, J(s * .09, 1.365, -.02), (.085 * k, .042 * k, .06 * k))
+        b.ball(T, J(s * .066, .86, -.06), .086 * k); b.ellip(T, J(s * .09, 1.365, -.02), (.085 * k, .042 * k, .06 * k))
         b.ellip(T, J(s * .085, 1.27, .06), (.075 * k, .06 * k, .04 * k))
     b.capsule(T, J(0, 1.3, -.012), J(0, 1.52, .0), .056 * k)
     hk = k * head
@@ -305,7 +309,8 @@ def human(name, H=1.0, skin=0xf0c4a0, under=0x4a5260, belly=1.0, hunch=.0, head=
     head_piece(b, hc, hk, skin)
     for s, L in ((-1, 'L'), (1, 'R')):
         P = lambda n: b.J[n + L]['p']
-        A = b.metaball(['clav' + L, 'uparm' + L, 'farm' + L, 'hand' + L], skin)
+        A = b.metaball(['clav' + L, 'shh' + L, 'uparm' + L, 'farm' + L, 'hand' + L], skin)
+        b.ball(A, J(s * .188, 1.33, -.02), .064 * k)   # the shoulder cap belongs to the arm, so it turns with it
         b.taper(A, P('uparm'), P('farm'), .05 * k, .042 * k, 3); b.ellip(A, Vector(P('uparm')).lerp(Vector(P('farm')), .45), (.05 * k, .08 * k, .052 * k)); b.ball(A, P('farm'), .041 * k)
         b.taper(A, P('farm'), P('hand'), .043 * k, .03 * k, 3); b.ellip(A, Vector(P('farm')).lerp(Vector(P('hand')), .3), (.045 * k, .07 * k, .046 * k)); b.ball(A, P('hand'), .03 * k)
         b.ellip(A, (s * .233 * k, .79 * k, -.002 * k), (.021 * k, .046 * k, .043 * k))
