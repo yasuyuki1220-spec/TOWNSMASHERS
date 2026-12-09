@@ -1,6 +1,7 @@
 # Human body with a full skeleton (52 joints incl. fingers), skinned. Clothes come later as separate skinned meshes.
 #   python3 tools/body.py <name> <out.js|-> [preview_prefix]
 import bpy, bmesh, math, json, base64, struct, sys, os
+import numpy as np
 from mathutils import Vector, Matrix
 from mathutils.bvhtree import BVHTree
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -82,16 +83,29 @@ class Body:
         P_, N_, C_, I_, SI, SW = [], [], [], [], [], []
         segs = {n: self.seg(n) for n in self.order}; idx = {n: i for i, n in enumerate(self.order)}
         body = [pc for pc in self.pieces if not pc.get('cloth')]; cloth = [pc for pc in self.pieces if pc.get('cloth')]
-        def emit(arr, vs, ns, tris, col, wfn):
-            P, N, C, I, S_, W = arr; base = len(P) // 3
-            for v, n in zip(vs, ns):
-                P += list(v); N += list(n); c = col(v) if callable(col) else col; C += [(c >> 16) & 255, (c >> 8) & 255, c & 255]
-                si, sw = wfn(Vector(v)); S_ += si; W += sw
+        NJ = len(self.order)
+        def emit(arr, vs, ns, tris, col, wfn, smooth=0):
+            P, N, C, I, S_, W = arr; base = len(P) // 3; n = len(vs)
+            Wd = np.zeros((n, NJ), np.float32)
+            for k, (v, nn) in enumerate(zip(vs, ns)):
+                P += list(v); N += list(nn); c = col(v) if callable(col) else col; C += [(c >> 16) & 255, (c >> 8) & 255, c & 255]
+                si, sw = wfn(Vector(v))
+                for j, w in zip(si, sw): Wd[k, j] += w / 255
+            if smooth and len(tris):
+                # weight smoothing over the piece's own surface: neighbouring vertices end up with close weights,
+                # so no edge is pulled between two very different bone mixes (that is what tears the skin)
+                T = np.array(tris); a = np.concatenate([T[:, 0], T[:, 1], T[:, 2], T[:, 1], T[:, 2], T[:, 0]]); b = np.concatenate([T[:, 1], T[:, 2], T[:, 0], T[:, 0], T[:, 1], T[:, 2]])
+                deg = np.bincount(a, minlength=n).astype(np.float32); deg[deg == 0] = 1
+                for _ in range(smooth):
+                    acc = np.zeros_like(Wd); np.add.at(acc, a, Wd[b]); Wd = .5 * Wd + .5 * acc / deg[:, None]
+            for k in range(n):
+                top = np.argsort(-Wd[k])[:4]; w = Wd[k, top]; w = np.maximum(w, 0); t = w.sum() or 1
+                q = [int(round(x / t * 255)) for x in w]; q[0] += 255 - sum(q); S_ += [int(j) for j in top]; W += q
             for t in tris: I += [base + t[0], base + t[1], base + t[2]]
         def bone_w(allowed):
             def f(pv):
                 ws = []
-                for bn in allowed:
+                for bn in (allowed(pv) if callable(allowed) else allowed):
                     a, b = segs[bn]; ab = b - a; t = 0 if ab.length < 1e-6 else max(0, min(1, (pv - a).dot(ab) / ab.length_squared))
                     d = (a + ab * t - pv).length; ws.append((1 / (d + .012) ** 5, idx[bn]))
                 ws.sort(reverse=True); ws = ws[:4]; tot = sum(w for w, _ in ws)
@@ -101,7 +115,7 @@ class Body:
             return f
         A = [P_, N_, C_, I_, SI, SW]
         for pc in body:
-            vs, ns, tris = self.geom(pc, dg); emit(A, vs, ns, tris, pc['col'], bone_w(pc['allowed']))
+            vs, ns, tris = self.geom(pc, dg); emit(A, vs, ns, tris, pc['col'], bone_w(pc['allowed']), smooth=pc.get('smooth', 12 if pc['kind'] == 'mb' else 0))
         # clothes: copy the skin weights of the nearest body vertex so cloth follows the body
         nb = len(P_) // 3; kds = {}
         def kd_for(src):
@@ -115,7 +129,14 @@ class Body:
             return kds[key]
         cur_src = [None]
         def from_body(pv):
-            _, i, _ = kd_for(cur_src[0]).find(pv); return SI[i * 4:i * 4 + 4], SW[i * 4:i * 4 + 4]
+            acc = {}
+            for _, i, d in kd_for(cur_src[0]).find_n(pv, 8):
+                f = 1 / (d + .004) ** 2
+                for j, w in zip(SI[i * 4:i * 4 + 4], SW[i * 4:i * 4 + 4]): acc[j] = acc.get(j, 0) + f * w
+            top = sorted(acc.items(), key=lambda kv: -kv[1])[:4]; t = sum(w for _, w in top) or 1
+            q = [round(w / t * 255) for _, w in top]; q[0] += 255 - sum(q)
+            while len(top) < 4: top.append((0, 0)); q.append(0)
+            return [j for j, _ in top], q
         CA = [[], [], [], [], [], []]; cl_bvh = []
         def mixed(mixf):
             def f(pv):
@@ -133,7 +154,7 @@ class Body:
                 return [i for i, _ in top], q
             return f
         for pc in cloth:
-            cur_src[0] = pc.get('src'); vs, ns, tris = self.geom(pc, dg); emit(CA, vs, ns, tris, pc['col'], mixed(pc.get('mix')))
+            cur_src[0] = pc.get('src'); vs, ns, tris = self.geom(pc, dg); emit(CA, vs, ns, tris, pc['col'], mixed(pc.get('mix')), smooth=16 if pc['kind'] == 'mb' else 0)
             if pc['kind'] == 'mb': cl_bvh.append(BVHTree.FromPolygons([Vector(v) for v in vs], tris))
         # body triangles fully hidden under the clothes are dropped from the dressed index list
         hidden = [False] * nb
@@ -266,7 +287,12 @@ def human(name, H=1.0, skin=0xf0c4a0, under=0x4a5260, belly=1.0, hunch=.0, head=
         b.joint('toes' + L, 'foot' + L, J(s * .1, .028, .12), end=J(s * .1, .025, .19))
     under_c = lambda v: under if (.8 * k < v[1] < .975 * k) else skin
     # trunk + head
-    T = b.metaball(['hips', 'spine1', 'spine2', 'chest', 'neck', 'head', 'clavL', 'clavR', 'uparmL', 'uparmR', 'thighL', 'thighR'], under_c)
+    def trunk_bones(pv):   # the torso only listens to the arms near the shoulders and to the thighs near the hips
+        out = ['hips', 'spine1', 'spine2', 'chest', 'neck', 'head', 'clavL', 'clavR']
+        if pv.y > 1.22 * k: out += ['uparmL', 'uparmR']
+        if pv.y < .9 * k: out += ['thighL', 'thighR']
+        return out
+    T = b.metaball(trunk_bones, under_c)
     b.ellip(T, J(0, .9, 0), (.165 * k, .11 * k, .12 * k)); b.ellip(T, J(0, 1.03, .02 + .02 * belly), (.158 * k, .14 * k, (.13 + .03 * belly) * k)); b.ellip(T, J(0, 1.1, -.03), (.148 * k, .12 * k, .1 * k))
     b.ellip(T, J(0, 1.245, -.012), (.172 * k, .13 * k, .118 * k)); b.ellip(T, J(0, 1.2, .07), (.13 * k, .08 * k, .06 * k))
     for s in (-1, 1):
@@ -514,7 +540,7 @@ def wear_pants(b):
         for k in range(4): c = kn.lerp(hem, .72 + k * .08); b.capsule(Lg, tuple(c + Vector((-.08, 0, 0))), tuple(c + Vector((.08, -.012, .0))), .0045, neg=True, st=3)
         b.capsule(Lg, tuple(kn + Vector((-.07, .03, -.06))), tuple(kn + Vector((.07, .03, -.06))), .006, neg=True, st=3)
         b.capsule(Lg, tuple(th.lerp(kn, .35) + Vector((s * .02, 0, .09))), tuple(th.lerp(kn, .55) + Vector((-s * .03, -.03, .085))), .004, neg=True, st=3)
-    b.cloth_src = ['hips', 'spine1', 'thighL', 'thighR', 'shinL', 'shinR', 'footL', 'footR']
+    b.cloth_src = ['hips', 'spine1']   # belt, loops, fly and pockets follow the pelvis only
     # details on the real trouser surface
     tb = b.surface(Tr, *legs)
     def hit(x, y, back=False):
@@ -544,10 +570,11 @@ def wear_pants(b):
             q = hit(s * x0, y0 + .025, True)
             if q: b.cmesh(SEAM, ell(tuple(q[0] + q[1] * .004), (.007, .007, .003), 8, 3, al(q[1])))
     for L, s in (('L', -1), ('R', 1)):
+        b.cloth_src = ['thigh' + L, 'shin' + L]
         th, kn = J('thigh' + L), J('shin' + L)
         pts = [hit(p.x, p.y) for p in [th.lerp(kn, t) for t in (.25, .45, .65, .85, 1.0)] + [kn.lerp(hems[0 if s < 0 else 1][0], t) for t in (.2, .45, .7, .9)]]
         line([q[0] + q[1] * .002 for q in pts if q and q[0].z > .0], .0026, SEAM)
-    for hem, d, s in hems: b.cmesh(SEAM, tor(tuple(hem - d * .005), .074, .012, tuple(d), 18, 5))
+    for (hem, d, s), L in zip(hems, 'LR'): b.cloth_src = ['shin' + L, 'foot' + L]; b.cmesh(SEAM, tor(tuple(hem - d * .005), .074, .012, tuple(d), 18, 5))
     b.cloth_src = None
 
 def jiji_wear(b, items):
