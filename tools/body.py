@@ -516,7 +516,7 @@ def jiji_clothes(b):
     b.part('handR', 0x2a2a2a, cap((top.x, .03, top.z + .029), (top.x, -.0, top.z + .03), .014, .014, 8, 1), 'cane')
     b.part('handR', 0xe8c55a, tor((top.x, .7, top.z + .004), .013, .004, (0, 1, 0), 10, 4), 'cane')
 
-WEAR = os.environ.get('WEAR', 'pants').split(',')
+WEAR = os.environ.get('WEAR', 'pants,shirt').split(',')
 
 def wear_pants(b):
     """High-waisted wool trousers with a belt, fly, pockets, front creases and turn-ups."""
@@ -582,8 +582,78 @@ def wear_pants(b):
     for (hem, d, s), L in zip(hems, 'LR'): b.cloth_src = ['shin' + L, 'foot' + L]; b.cmesh(SEAM, tor(tuple(hem - d * .005), .074, .012, tuple(d), 18, 5))
     b.cloth_src = None
 
+def wear_shirt(b):
+    """Long-sleeved white dress shirt, tucked into the trousers: collar, button placket, chest pocket, cuffs."""
+    from bl_lib import box
+    J = lambda n: Vector(b.J[n]['p'])
+    SHIRT, SEAM, BTN = 0xf4f2ec, 0xdcd8cc, 0xe9e4d6
+    E = .014                                                  # ease over the skin
+    b.cloth_src = ['hips', 'spine1', 'spine2', 'chest', 'neck', 'clavL', 'clavR']
+    Sh = b.metaball([], SHIRT, res=.013, cloth=True)
+    b.ellip(Sh, (0, 1.03, .048), (.158 + E, .14 + E, .172 + E))           # over the belly
+    b.ellip(Sh, (0, 1.1, -.03), (.148 + E, .12 + E, .1 + E))
+    b.ellip(Sh, (0, 1.245, -.012), (.172 + E, .13 + E, .118 + E))
+    b.ellip(Sh, (0, 1.2, .07), (.13 + E, .08 + E, .06 + E))
+    b.ellip(Sh, (0, .955, .03), (.176, .07, .185))                       # tucked part, hidden by the trousers
+    b.ellip(Sh, (0, .995, .035), (.18, .035, .2))                        # a little blousing over the belt
+    for s in (-1, 1):
+        b.ellip(Sh, (s * .09, 1.365, -.02), (.085 + E, .042 + E, .06 + E))   # over the traps
+        b.ellip(Sh, (s * .085, 1.27, .06), (.075 + E, .06 + E, .04 + E))      # over the pecs
+    b.capsule(Sh, (0, 1.37, -.012), (0, 1.6, .0), .061, neg=True, st=3)    # neck opening
+    b.ellip(Sh, (0, .62, 0), (.4, .3, .4), neg=True, st=4)                 # nothing below the hips
+    cuffs = []; sleeves = []
+    for L, s in (('L', -1), ('R', 1)):
+        b.cloth_src = ['shh' + L, 'uparm' + L, 'farm' + L, 'hand' + L]   # not clav: torso skin near the armpit must not pull the sleeve
+        Sl = b.metaball([], SHIRT, res=.013, cloth=True); sleeves.append(Sl)
+        a, e, w = J('uparm' + L), J('farm' + L), J('hand' + L); we = e.lerp(w, .88)
+        b.ball(Sl, (s * .188, 1.33, -.02), .064 + E)
+        b.taper(Sl, a, e, .05 + E, .042 + E, 3); b.ellip(Sl, a.lerp(e, .45), (.05 + E, .08 + E, .052 + E)); b.ball(Sl, e, .041 + E)
+        b.taper(Sl, e, we, .043 + E, .036 + E, 3); b.ellip(Sl, e.lerp(w, .3), (.045 + E, .07 + E, .046 + E))
+        for k in range(3):   # bunching at the inner elbow
+            c = e.lerp(we, .08 + k * .12); b.capsule(Sl, tuple(c + Vector((-.05, .01, .05))), tuple(c + Vector((.05, -.01, .05))), .004, neg=True, st=3)
+        b.capsule(Sl, tuple(a.lerp(e, .6) + Vector((-.05, 0, -.05))), tuple(a.lerp(e, .75) + Vector((.05, 0, -.05))), .004, neg=True, st=3)
+        cuffs.append((L, we, (w - e).normalized()))
+    tb = b.surface(Sh)
+    al = lambda n: Vector((0, 0, 1)).rotation_difference(n).to_matrix().to_4x4()
+    def hit(x, y, back=False):
+        h = tb.ray_cast(Vector((x, y, -1.0 if back else 1.0)), Vector((0, 0, 1 if back else -1)))
+        return None if h[0] is None else (Vector(h[0]), Vector(h[1]))
+    def line(pts, r, col):
+        pts = [tuple(p) for p in pts if p is not None]
+        for a2, e2 in zip(pts, pts[1:]): b.cmesh(col, cap(a2, e2, r, r, 5, 1))
+    b.cloth_src = ['spine1', 'spine2', 'chest', 'neck']
+    # button placket down the front
+    for x in (-.016, .016):
+        line([(lambda q: q[0] + q[1] * .002 if q else None)(hit(x, y)) for y in (1.36, 1.3, 1.22, 1.14, 1.07, 1.01)], .0022, SEAM)
+    for y in (1.33, 1.25, 1.17, 1.09, 1.025):
+        q = hit(0, y)
+        if q: b.cmesh(BTN, ell(tuple(q[0] + q[1] * .004), (.008, .008, .0035), 10, 4, al(q[1])))
+    # chest pocket on the left
+    pts = [hit(.085 + dx, 1.25 + dy) for dx, dy in ((-.035, .035), (-.035, -.04), (.035, -.04), (.035, .035))]
+    line([q[0] + q[1] * .002 for q in pts if q], .0022, SEAM)
+    q = hit(.085, 1.285)
+    if q: b.cmesh(SHIRT, box(tuple(q[0] + q[1] * .003), (.072, .006, .004), al(q[1])))
+    # collar: a stand around the neck and two points lying on the chest
+    b.cloth_src = ['neck', 'chest']
+    for y, R in ((1.384, .072), (1.402, .07), (1.418, .068)):
+        b.cmesh(SHIRT, tor((0, y, -.006), R, .011, (0, 1, .12), 26, 6, sz=.98))
+    b.cmesh(SEAM, tor((0, 1.372, -.006), .08, .0028, (0, 1, .12), 26, 4))
+    for s in (-1, 1):
+        q = hit(s * .032, 1.37)
+        if q:
+            n = q[1]; c = q[0] + n * .009 + Vector((s * .012, .004, 0))
+            rot = al(n) @ Matrix.Rotation(-s * .5, 4, 'Z')
+            b.cmesh(SHIRT, box(tuple(c), (.04, .064, .007), rot))
+    # cuffs
+    for L, we, d in cuffs:
+        b.cloth_src = ['farm' + L, 'hand' + L]
+        b.cmesh(SHIRT, tor(tuple(we - d * .012), .044, .012, tuple(d), 18, 6))
+        b.cmesh(BTN, ell(tuple(we - d * .012 + Vector((0, 0, .056))), (.006, .006, .003), 8, 3))
+    b.cloth_src = None
+
 def jiji_wear(b, items):
     if 'pants' in items: wear_pants(b)
+    if 'shirt' in items: wear_shirt(b)
     if 'all' in items: jiji_clothes(b)
 
 def preview(b, prefix):
