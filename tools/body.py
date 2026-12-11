@@ -91,7 +91,9 @@ class Body:
                 P += list(v); N += list(nn); c = col(v) if callable(col) else col; C += [(c >> 16) & 255, (c >> 8) & 255, c & 255]
                 si, sw = wfn(Vector(v))
                 for j, w in zip(si, sw): Wd[k, j] += w / 255
-            if smooth and len(tris):
+            if smooth and n and np.ptp(np.array(vs), axis=0).max() < .035:   # small detail (dot, button, eyelet): moves as one piece
+                Wd[:] = Wd.mean(axis=0)
+            elif smooth and len(tris):
                 # weight smoothing over the piece's own surface: neighbouring vertices end up with close weights,
                 # so no edge is pulled between two very different bone mixes (that is what tears the skin)
                 T = np.array(tris); a = np.concatenate([T[:, 0], T[:, 1], T[:, 2], T[:, 1], T[:, 2], T[:, 0]]); b = np.concatenate([T[:, 1], T[:, 2], T[:, 0], T[:, 0], T[:, 1], T[:, 2]])
@@ -154,7 +156,7 @@ class Body:
                 return [i for i, _ in top], q
             return f
         for pc in cloth:
-            cur_src[0] = pc.get('src'); vs, ns, tris = self.geom(pc, dg); emit(CA, vs, ns, tris, pc['col'], mixed(pc.get('mix')), smooth=16 if pc['kind'] == 'mb' else 0)
+            cur_src[0] = pc.get('src'); vs, ns, tris = self.geom(pc, dg); emit(CA, vs, ns, tris, pc['col'], mixed(pc.get('mix')), smooth=16 if pc['kind'] == 'mb' else 12)
             if pc['kind'] == 'mb': cl_bvh.append(BVHTree.FromPolygons([Vector(v) for v in vs], tris))
         # body triangles fully hidden under the clothes are dropped from the dressed index list
         hidden = [False] * nb
@@ -267,7 +269,9 @@ def head_piece(b, hc, hk, skin, lip=0xc98a78, iris=0x6b4a32, old=True):
     for e, L in zip(eyes, 'LR'): b.pivots['eye' + L] = tuple(e); b.pivots['lid' + L] = tuple(e)
     b.headp = Hd; b.ears = ears; b.eyes_c = eyes; b.RAD = RAD
 
-def human(name, H=1.0, skin=0xf0c4a0, under=0x4a5260, belly=1.0, hunch=.0, head=1.0):
+def dark(c, f=.8): return (int((c >> 16 & 255) * f) << 16) | (int((c >> 8 & 255) * f) << 8) | int((c & 255) * f)
+
+def human(name, H=1.0, skin=0xf0c4a0, under=0x4a5260, belly=1.0, hunch=.0, head=1.0, bust=0.0, lip=0xc98a78, iris=0x6b4a32):
     """Generic adult body. Coordinates in metres, feet at y=0, facing +z, arms hanging at the sides."""
     b = Body(name); k = H
     J = lambda x, y, z: (x * k, y * k, z * k)
@@ -303,10 +307,13 @@ def human(name, H=1.0, skin=0xf0c4a0, under=0x4a5260, belly=1.0, hunch=.0, head=
         b.ball(T, J(s * .066, .86, -.06), .086 * k); b.ellip(T, J(s * .09, 1.365, -.02), (.085 * k, .042 * k, .06 * k))
         b.ellip(T, J(s * .085, 1.27, .06), (.075 * k, .06 * k, .04 * k))
     b.capsule(T, J(0, 1.3, -.012), J(0, 1.52, .0), .056 * k)
+    b.belly = belly; b.bust = []
+    if bust:
+        for s in (-1, 1): c = J(s * .068, 1.215, .065 + .01 * bust); r = .058 * bust * k; b.ball(T, c, r); b.bust.append((c, r))
     hk = k * head
     hc = (0, 1.47 * k + .14 * hk, .02 * k)
     b.hc = hc; b.hk = hk; b.trunk = T
-    head_piece(b, hc, hk, skin)
+    head_piece(b, hc, hk, skin, lip=lip, iris=iris)
     for s, L in ((-1, 'L'), (1, 'R')):
         P = lambda n: b.J[n + L]['p']
         A = b.metaball(['clav' + L, 'shh' + L, 'uparm' + L, 'farm' + L, 'hand' + L], skin)
@@ -518,11 +525,11 @@ def jiji_clothes(b):
 
 WEAR = os.environ.get('WEAR', 'pants,shirt,shoes,cardigan,cap,cane').split(',')
 
-def wear_pants(b):
+def wear_pants(b, PANTS=0x6a5440, BELT=0x3a2a1e, GOLD=0xe8c55a):
     """High-waisted wool trousers with a belt, fly, pockets, front creases and turn-ups."""
     from bl_lib import box, RX
     J = lambda n: Vector(b.J[n]['p'])
-    PANTS, SEAM, BELT, GOLD = 0x6a5440, 0x54412d, 0x3a2a1e, 0xe8c55a
+    SEAM = dark(PANTS, .8)
     WAIST = 1.0
     def pant_mix(pv):
         for L in 'LR':
@@ -582,15 +589,16 @@ def wear_pants(b):
     for (hem, d, s), L in zip(hems, 'LR'): b.cloth_src = ['shin' + L, 'foot' + L]; b.cmesh(SEAM, tor(tuple(hem - d * .005), .074, .012, tuple(d), 18, 5))
     b.cloth_src = None
 
-def wear_shirt(b):
+def wear_shirt(b, SHIRT=0xf4f2ec, dots=None, pocket=True):
     """Long-sleeved white dress shirt, tucked into the trousers: collar, button placket, chest pocket, cuffs."""
     from bl_lib import box
     J = lambda n: Vector(b.J[n]['p'])
-    SHIRT, SEAM, BTN = 0xf4f2ec, 0xdcd8cc, 0xe9e4d6
-    E = .014                                                  # ease over the skin
+    SEAM, BTN = dark(SHIRT, .88), (0xf2efe6 if dots else dark(SHIRT, .95))
+    E = .014; bz, brz = .02 + .02 * b.belly, .13 + .03 * b.belly                                                  # ease over the skin
     b.cloth_src = ['hips', 'spine1', 'spine2', 'chest', 'neck', 'clavL', 'clavR']
     Sh = b.metaball([], SHIRT, res=.013, cloth=True)
-    b.ellip(Sh, (0, 1.03, .048), (.158 + E, .14 + E, .172 + E))           # over the belly
+    b.ellip(Sh, (0, 1.03, bz), (.158 + E, .14 + E, brz + E))           # over the belly
+    for c, r in b.bust: b.ball(Sh, c, r + E)
     b.ellip(Sh, (0, 1.1, -.03), (.148 + E, .12 + E, .1 + E))
     b.ellip(Sh, (0, 1.245, -.012), (.172 + E, .13 + E, .118 + E))
     b.ellip(Sh, (0, 1.2, .07), (.13 + E, .08 + E, .06 + E))
@@ -628,10 +636,26 @@ def wear_shirt(b):
     for y in (1.33, 1.25, 1.17, 1.09, 1.025):
         q = hit(0, y)
         if q: b.cmesh(BTN, ell(tuple(q[0] + q[1] * .004), (.008, .008, .0035), 10, 4, al(q[1])))
+    if dots:   # polka dots all over, sleeves included
+        rnd = random.Random(3); sb = b.surface(*sleeves); b.cloth_src = ['spine1', 'spine2', 'chest']
+        for y in [.99 + .042 * i for i in range(10)]:
+            for a in range(0, 360, 22):
+                aa = math.radians(a + rnd.uniform(-6, 6) + (11 if int(y * 100) % 2 else 0)); yy = y + rnd.uniform(-.008, .008)
+                o = Vector((math.sin(aa) * .6, yy, math.cos(aa) * .6)); h = tb.ray_cast(o, (Vector((0, yy, .02)) - o).normalized())
+                if h[0] is not None and abs(h[0].x) > .025: b.cmesh(dots, ell(tuple(Vector(h[0]) + Vector(h[1]) * .0006), (.009, .009, .0011), 16, 6, al(Vector(h[1]))))
+        for L, s2 in (('L', -1), ('R', 1)):
+            b.cloth_src = ['uparm' + L, 'farm' + L]; a0, e0, w0 = J('uparm' + L), J('farm' + L), J('hand' + L)
+            for t in [i / 7 for i in range(1, 14)]:
+                c = a0.lerp(e0, t) if t <= 1 else e0.lerp(w0, (t - 1) * .8)
+                for a in range(0, 360, 60):
+                    aa = math.radians(a + 30 * (int(t * 7) % 2)); o = c + Vector((math.sin(aa), 0, math.cos(aa))) * .3
+                    h = sb.ray_cast(o, (c - o).normalized())
+                    if h[0] is not None: b.cmesh(dots, ell(tuple(Vector(h[0]) + Vector(h[1]) * .0006), (.0075, .0075, .0011), 16, 6, al(Vector(h[1]))))
+        b.cloth_src = ['spine1', 'spine2', 'chest', 'neck']
     # chest pocket on the left
-    pts = [hit(.085 + dx, 1.25 + dy) for dx, dy in ((-.035, .035), (-.035, -.04), (.035, -.04), (.035, .035))]
+    pts = [] if not pocket else [hit(.085 + dx, 1.25 + dy) for dx, dy in ((-.035, .035), (-.035, -.04), (.035, -.04), (.035, .035))]
     line([q[0] + q[1] * .002 for q in pts if q], .0022, SEAM)
-    q = hit(.085, 1.285)
+    q = hit(.085, 1.285) if pocket else None
     if q: b.cmesh(SHIRT, box(tuple(q[0] + q[1] * .003), (.072, .006, .004), al(q[1])))
     # collar: a stand around the neck and two points lying on the chest
     b.cloth_src = ['neck', 'chest']
@@ -651,9 +675,9 @@ def wear_shirt(b):
         b.cmesh(BTN, ell(tuple(we - d * .012 + Vector((0, 0, .056))), (.006, .006, .003), 8, 3))
     b.cloth_src = None
 
-def wear_shoes(b):
+def wear_shoes(b, SHOE=0x5e3b22, laces=True):
     """Brown leather lace-up shoes: toe cap, laces with eyelets, welt stitching, dark sole and heel."""
-    SHOE, SHOED, SOLE, LACE, EYE = 0x5e3b22, 0x4a2d19, 0x231811, 0x2c1f16, 0xb89a5a
+    SHOED, SOLE, LACE, EYE = dark(SHOE, .78), 0x231811, dark(SHOE, .45), 0xb89a5a
     ups = []
     for L, s in (('L', -1), ('R', 1)):
         x = s * .1
@@ -678,33 +702,38 @@ def wear_shoes(b):
         def line(pts, r, col):
             pts = [tuple(p) for p in pts if p is not None]
             for a2, e2 in zip(pts, pts[1:]): b.cmesh(col, cap(a2, e2, r, r, 5, 1))
-        # laces: eyelets either side of the tongue, criss-crossed
-        zs = (.035, .055, .075, .095)
-        eL = [top(x - .018, z) for z in zs]; eR = [top(x + .018, z) for z in zs]
-        for q in eL + eR:
-            if q: b.cmesh(EYE, tor(tuple(q[0] + q[1] * .002), .004, .0015, tuple(q[1]), 8, 3))
-        for i in range(len(zs) - 1):
-            for a2, e2 in ((eL[i], eR[i + 1]), (eR[i], eL[i + 1])):
-                if a2 and e2: line([a2[0] + a2[1] * .004, e2[0] + e2[1] * .004], .0022, LACE)
-        if eL[0] and eR[0]: line([eL[0][0] + eL[0][1] * .004, eR[0][0] + eR[0][1] * .004], .0022, LACE)
-        q = top(x, .026)
-        if q:   # bow
-            c = q[0] + q[1] * .006
-            for d in (-1, 1): b.cmesh(LACE, tor(tuple(c + Vector((d * .012, 0, 0))), .009, .0022, (0, 1, .5), 10, 3))
+        if not laces:   # comfort shoe: a strap across the instep with a buckle
+            line([(lambda h: h[0] + h[1] * .003 if h else None)(top(x + dx, .03 + .012 * (dx / .05) ** 2)) for dx in (-.05, -.035, -.02, -.005, .01, .025, .04, .055)], .007, SHOED)
+            q = top(x + .035, .035)
+            if q: b.cmesh(EYE, tor(tuple(q[0] + q[1] * .008), .008, .002, tuple(q[1]), 10, 3))
+        else:   # laces: eyelets either side of the tongue, criss-crossed, bow at the top
+            zs = (.035, .055, .075, .095)
+            eL = [top(x - .018, z) for z in zs]; eR = [top(x + .018, z) for z in zs]
+            for q in eL + eR:
+                if q: b.cmesh(EYE, tor(tuple(q[0] + q[1] * .002), .004, .0015, tuple(q[1]), 8, 3))
+            for i2 in range(len(zs) - 1):
+                for a2, e2 in ((eL[i2], eR[i2 + 1]), (eR[i2], eL[i2 + 1])):
+                    if a2 and e2: line([a2[0] + a2[1] * .004, e2[0] + e2[1] * .004], .0022, LACE)
+            if eL[0] and eR[0]: line([eL[0][0] + eL[0][1] * .004, eR[0][0] + eR[0][1] * .004], .0022, LACE)
+            q = top(x, .026)
+            if q:
+                c = q[0] + q[1] * .006
+                for d in (-1, 1): b.cmesh(LACE, tor(tuple(c + Vector((d * .012, 0, 0))), .009, .0022, (0, 1, .5), 10, 3))
         # toe cap seam and welt stitching
         line([(lambda h: h[0] + h[1] * .0015 if h else None)(top(x + dx, .118 + .02 * (dx / .055) ** 2)) for dx in (-.05, -.03, -.01, .01, .03, .05)], .0018, SHOED)
         line([(lambda h: h[0] + h[1] * .0015 if h else None)(side(math.radians(a), .026)) for a in range(0, 361, 15)], .0016, SHOED)
     b.cloth_src = None
 
-def wear_cardigan(b):
+def wear_cardigan(b, CARD=0x7d8f5a, buttons=0x5a3a24):
     """Olive cable-knit cardigan over the shirt: V-neck, buttoned front, patch pockets, ribbed hem and cuffs."""
     from bl_lib import box
     J = lambda n: Vector(b.J[n]['p'])
-    CARD, CARDD, BTN = 0x7d8f5a, 0x67784a, 0x5a3a24
-    E = .03                                                   # ease over the skin (the shirt has .014)
+    CARDD, BTN = dark(CARD, .83), buttons
+    E = .03; bz, brz = .02 + .02 * b.belly, .13 + .03 * b.belly                                                   # ease over the skin (the shirt has .014)
     b.cloth_src = ['hips', 'spine1', 'spine2', 'chest', 'neck', 'clavL', 'clavR']
     Cd = b.metaball([], CARD, res=.013, cloth=True)
-    b.ellip(Cd, (0, 1.03, .05), (.158 + E, .14 + E, .172 + E + .004))
+    b.ellip(Cd, (0, 1.03, bz + .002), (.158 + E, .14 + E, brz + E + .004))
+    for c, r in b.bust: b.ball(Cd, c, r + E)
     b.ellip(Cd, (0, 1.1, -.03), (.148 + E, .12 + E, .1 + E))
     b.ellip(Cd, (0, 1.245, -.012), (.172 + E, .13 + E, .118 + E))
     b.ellip(Cd, (0, 1.2, .07), (.13 + E, .08 + E, .06 + E))
@@ -777,6 +806,114 @@ def wear_cane(b):
     b.part('handR', 0x2a2a2a, cap((top.x, .03, top.z + .029), (top.x, -.0, top.z + .03), .014, .014, 8, 1), 'cane')
     b.part('handR', 0xe8c55a, tor((top.x, .7, top.z + .004), .013, .004, (0, 1, 0), 10, 4), 'cane')
 
+def head_tools(b):
+    hc, hk = b.hc, b.hk; C = Vector(hc); bvh = b.surface(b.headp)
+    def near(p):
+        loc, n, _, _ = bvh.find_nearest(Vector(p)); n = Vector(n)
+        if n.dot(loc - C) < 0: n = -n
+        return loc, n
+    def keep(pad):
+        def f(p):
+            loc, n = near(p); h = (p - loc).dot(n)
+            return p if h >= pad else p + n * (pad - h)
+        return f
+    def front(x, y):
+        hit = bvh.ray_cast(Vector((x, y, hc[2] + 1)), Vector((0, 0, -1)))
+        return None if hit[0] is None else (Vector(hit[0]), near(hit[0])[1])
+    return C, near, keep, front
+
+def perm_hair(b, cols, seed=11, bun=True, hairline=.5):
+    """Short permed curls over the whole scalp, a padded under-layer so no scalp shows, and a bun."""
+    hk = b.hk; RAD = b.RAD; C, near, keep, front = head_tools(b); R = random.Random(seed)
+    buckets = {c: [] for c in cols}
+    # under-layer: the skull pushed out a little, open over the face and below the ears
+    sh_v, sh_f = ell(tuple(C), (RAD.x * 1.07, RAD.y * 1.07, RAD.z * 1.07), 40, 24)
+    def inside(v):
+        d = (Vector(v) - C); el = math.asin(max(-1, min(1, d.y / d.length))); az = math.atan2(d.x, d.z)
+        hl = hairline + .25 * (abs(az) / 1.2) ** 2 - (.9 if abs(az) > 1.25 else 0)     # forehead line, lower at the temples
+        lim = -.6 if abs(az) > 2.0 else (-.15 if abs(az) > 1.25 else hl)
+        return el > lim and not (abs(az) < 1.25 and el < hl)
+    keepf = [f for f in sh_f if all(inside(sh_v[i]) for i in f)]
+    sh_v = [tuple((lambda ln: ln[0] + ln[1] * .011 * hk)(near(Vector(v)))) for v in sh_v]   # sit on the real skull
+    b.part('head', cols[1], (sh_v, keepf), 'hair')
+    def curl_at(root, n, L):
+        t1 = (n.cross(Vector((0, 1, 0))) if abs(n.y) < .9 else n.cross(Vector((1, 0, 0)))).normalized(); t2 = n.cross(t1)
+        ph = R.uniform(0, 6.28); rr = R.uniform(.004, .007) * hk; pts = []
+        for k in range(10):
+            a = ph + k * .9; h = L * k / 9
+            pts.append(root + n * h + (t1 * math.cos(a) + t2 * math.sin(a)) * rr)
+        return pts
+    for i in range(5200):
+        az = R.uniform(-math.pi, math.pi); el = R.uniform(-.7, 1.5)
+        d0 = Vector((math.cos(el) * math.sin(az) * RAD.x, math.sin(el) * RAD.y, math.cos(el) * math.cos(az) * RAD.z)) * 1.07
+        if not inside(C + d0): continue
+        loc, n = near(C + d0); root = loc + n * .008 * hk
+        if min((loc - e).length for e in b.ears) < .05 * hk: continue
+        buckets[R.choice(cols)].append(curl_at(root, n, R.uniform(.008, .02) * hk))
+    if bun:
+        loc, n = near(C + Vector((0, RAD.y * .55, -RAD.z))); br = .066 * hk; bc = loc + n * (br * .9 + .008 * hk); b.bun = (bc, br)
+        b.part('head', cols[1], ell(tuple(bc), (br, br * .85, br * .9), 18, 12), 'hair')
+        for i in range(1500):
+            u = R.uniform(-1, 1); a = R.uniform(0, 6.28); n = Vector((math.sqrt(1 - u * u) * math.cos(a), u * .85, math.sqrt(1 - u * u) * math.sin(a) * .9)).normalized()
+            if n.z > .55: continue
+            root = bc + Vector((n.x * br, n.y * br * .85, n.z * br * .9))
+            buckets[R.choice(cols)].append(curl_at(root - n * .003, n, R.uniform(.006, .012) * hk))
+    for c, lines in buckets.items():
+        if lines: b.part('head', c, strands_mesh(lines, .0014 * hk), 'hair')
+
+def glasses(b, col=0x3a2a2a, r=.027, lens=0xdfe8ee):
+    hk = b.hk; C = Vector(b.hc)
+    cs = []
+    for e in b.eyes_c:
+        c = Vector(e) + Vector((0, .002, .03 * hk)); cs.append(c)
+        b.part('head', col, tor(tuple(c), r * hk, .0028 * hk, (0, .05, 1), 24, 5), 'glasses')
+    a, e2 = cs
+    b.part('head', col, cap(tuple(a + Vector((r * hk, .004, 0))), tuple(e2 - Vector((r * hk, -.004, 0))), .0026 * hk, .0026 * hk, 6, 1), 'glasses')
+    for c, s in zip(cs, (-1, 1)):
+        p0 = c + Vector((s * r * hk, 0, 0)); p1 = Vector((s * b.RAD.x * 1.0, p0.y + .004, C.z + .01 * hk))
+        p2 = p1 + Vector((0, -.02 * hk, -.03 * hk))
+        b.part('head', col, cap(tuple(p0), tuple(p1), .0024 * hk, .0024 * hk, 6, 1), 'glasses')
+        b.part('head', col, cap(tuple(p1), tuple(p2), .0024 * hk, .0024 * hk, 6, 1), 'glasses')
+
+def wear_scarf(b, COL=0x2f8a4a):
+    """Knitted scarf wrapped once round the neck, the ends tucked in front."""
+    b.cloth_src = ['chest']   # one bone: the wrap must not shear between neck and chest
+    for y, R2 in ((1.37, .09), (1.395, .085)):
+        b.cmesh(COL, tor((0, y, -.004), R2, .02, (0, 1, .15), 28, 8, sz=.97))
+    for s, dy in ((-1, 0), (1, -.02)):
+        a = Vector((s * .035, 1.36, .08)); e = Vector((s * .055, 1.2 + dy, .135))
+        b.cmesh(COL, cap(tuple(a), tuple(e), .026, .03, 10, 2))
+        b.cmesh(dark(COL, .8), tor(tuple(e + Vector((0, -.022, .004))), .026, .004, (0, 1, .2), 12, 3))
+    b.cloth_src = None
+
+def wear_backpack(b, COL=0x2f8a4a, TRIM=0xe8f0d8):
+    """Small round rucksack riding on the chest bone, straps over the shoulders."""
+    from bl_lib import box
+    c = Vector((0, 1.15, -.21))
+    b.part('chest', COL, ell(tuple(c), (.17, .17, .1), 20, 12), 'pack')
+    b.part('chest', dark(COL, .85), ell(tuple(c + Vector((0, -.04, -.08))), (.11, .08, .045), 14, 8), 'pack')
+    b.part('chest', TRIM, tor(tuple(c + Vector((0, -.04, -.12))), .05, .008, (0, 0, 1), 14, 4), 'pack')
+    b.part('chest', TRIM, ell(tuple(c + Vector((0, .0, -.125))), .014, 8, 5), 'pack')
+    b.part('chest', dark(COL, .7), tor(tuple(c + Vector((0, .17, -.0))), .025, .007, (0, 0, 1), 12, 4), 'pack')
+    for s in (-1, 1):
+        pts = [Vector((s * .085, 1.27, -.14)), Vector((s * .1, 1.38, -.075)), Vector((s * .11, 1.405, .01)), Vector((s * .12, 1.36, .095)), Vector((s * .14, 1.27, .12)), Vector((s * .175, 1.19, .06)), Vector((s * .175, 1.14, -.04)), Vector((s * .12, 1.06, -.13))]
+        for a, e in zip(pts, pts[1:]): b.part('chest', dark(COL, .7), cap(tuple(a), tuple(e), .009, .009, 6, 1), 'pack')
+
+def baba_body():
+    b = human('baba_body', 1.0, skin=0xf1c9a5, under=0x8a6a7a, belly=1.15, head=1.25, bust=.85, lip=0xc06a62)
+    perm_hair(b, (0xe8e8ec, 0xd6d8dd, 0xc4c7cd, 0xf4f3ef))
+    hk, C = b.hk, Vector(b.hc); RAD = b.RAD
+    tilt = math.radians(28)   # Alice band from ear to ear over the crown, leaning back
+    band = [C + Vector((math.sin(a) * RAD.x * 1.16, math.cos(a) * RAD.y * 1.13 * math.cos(tilt), -math.cos(a) * RAD.z * 1.13 * math.sin(tilt) + .01 * hk)) for a in [math.radians(d) for d in range(-96, 97, 8)]]
+    for a, e in zip(band, band[1:]): b.part('head', 0x2f5fb0, cap(tuple(a), tuple(e), .011 * hk, .011 * hk, 8, 1), 'hairband')
+    glasses(b)
+    wear_pants(b, PANTS=0x39455f, BELT=0xc8372d, GOLD=0xe8c55a)
+    wear_shirt(b, SHIRT=0x2f3f6a, dots=0xf2efe6, pocket=False)
+    wear_shoes(b, SHOE=0x3a2e28, laces=False)
+    wear_scarf(b)
+    wear_backpack(b)
+    return b
+
 def jiji_wear(b, items):
     if 'pants' in items: wear_pants(b)
     if 'shirt' in items: wear_shirt(b)
@@ -792,6 +929,6 @@ def preview(b, prefix):
 
 if __name__ == '__main__':
     name = sys.argv[1]; out = sys.argv[2]
-    b = {'jiji': jiji_body}[name]()
+    b = {'jiji': jiji_body, 'baba': baba_body}[name]()
     D = b.build()
-    if out != '-': open(out, 'w').write('var BODY=' + json.dumps({name + '_body': D}, separators=(',', ':')) + ';\n')
+    if out != '-': open(out, 'w').write('var BODY=window.BODY||{};BODY[' + json.dumps(name + '_body') + ']=' + json.dumps(D, separators=(',', ':')) + ';\n')

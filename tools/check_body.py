@@ -4,7 +4,11 @@
 import sys, json, base64, math
 import numpy as np
 src = sys.argv[1]; key = sys.argv[2] if len(sys.argv) > 2 and not sys.argv[2].startswith('--') else None
-txt = open(src).read(); D_all = json.loads(txt[txt.index('=') + 1:txt.rindex(';')]); key = key or next(iter(D_all)); D = D_all[key]
+txt = open(src).read()
+if txt.startswith('var BODY=window.BODY'):   # one character per file: BODY["name"]={...};
+    k0 = json.loads(txt[txt.index('BODY[') + 5:txt.index(']=')]); D_all = {k0: json.loads(txt[txt.index(']=') + 2:txt.rindex(';')])}
+else: D_all = json.loads(txt[txt.index('=') + 1:txt.rindex(';')])
+key = key or next(iter(D_all)); D = D_all[key]
 def buf(s, dt): return np.frombuffer(base64.b64decode(s), dtype=dt)
 J = D['joints']; names = [j['n'] for j in J]; idx = {n: i for i, n in enumerate(names)}
 par = [idx[j['par']] if j['par'] else -1 for j in J]; P0 = np.array([j['p'] for j in J])
@@ -104,4 +108,5 @@ for name in os.environ.get('POSES', 'idle,walk,twirl,attack,hands').split(','):
         if len(cp):
             badc = np.where(wc > 2)[0]; domc = csi[:, 0]
             print('   cloth tears by main bones:', collections.Counter(tuple(sorted((names[domc[CE[i, 0]]], names[domc[CE[i, 1]]]))) for i in badc).most_common(5))
+            if len(badc): mid = (cp[CE[badc, 0]] + cp[CE[badc, 1]]) / 2; print('   cloth tear spots (x,y,z):', [tuple(round(float(v), 2) for v in m) for m in mid[::max(1, len(mid) // 6)][:6]])
 if '--json' in sys.argv: json.dump(report, open(sys.argv[sys.argv.index('--json') + 1], 'w'), indent=2)
