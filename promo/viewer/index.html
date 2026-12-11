@@ -67,11 +67,12 @@ button .new{position:absolute;top:-6px;right:-4px;background:var(--accent);color
 </main>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script src="chars.js"></script>
-<script src="body.js"></script>
+<script>window.BODY=window.BODY||{};</script>
 <script>
 (function(){
 "use strict";
-var CH=[['jiji_body','新ジジイ','人体から作り直し・服を一枚ずつ着せ中（ズボン・シャツ・靴・カーディガン・帽子・杖）',1],['jiji','ジジイ','杖でゴツン・吹っ飛びにくい'],['baba','ババア','3連パンチ・回復1.6倍'],['salary','サラリーマン','カバンで殴る・投げが強い'],['career','キャリアウーマン','ハイヒールキック・足が速い'],
+var NEWB=['jiji_body','baba_body'];
+var CH=[['jiji_body','新ジジイ','人体から作り直し・ズボン・シャツ・靴・カーディガン・ハンチング・杖',1],['baba_body','新ババア','人体から作り直し・パーマ髪とおだんご・メガネ・水玉ブラウス・スカーフ・リュック',1],['jiji','ジジイ','杖でゴツン・吹っ飛びにくい'],['baba','ババア','3連パンチ・回復1.6倍'],['salary','サラリーマン','カバンで殴る・投げが強い'],['career','キャリアウーマン','ハイヒールキック・足が速い'],
   ['monkey','サル','回避が連発できる'],['dog','犬','かみつき・とても速い'],['alien','宇宙人','光線銃・回避でワープ',1],['zombie','ゾンビ','かむと相手もゾンビに'],['dino','恐竜','しっぽでなぎ払い'],
   ['panda','パンダ','殴られないと回復'],['sumo','力士','張り手が速い'],['penguin','ペンギン','おなかすべり'],['robot','ロボット','ロケットパンチ'],['ghost','おばけ','すり抜け・おどかす'],['kid','園児','だだっこパンチ']];
 var cv=document.getElementById('cv'), stage=document.getElementById('stage');
@@ -154,13 +155,14 @@ function applyBones(){ if(helper){ scene.remove(helper); helper=null; } var u=cu
   if(u.parts.cane) u.parts.cane.forEach(function(g){ g.visible=on; });
   if(showBones){ helper=new THREE.SkeletonHelper(u.mesh); helper.material.depthTest=false; helper.material.linewidth=2; helper.material.color=new THREE.Color(0xc8372d); scene.add(helper); } }
 function show(key){
+  if(NEWB.indexOf(key)>=0&&!BODY[key]){ var sc=document.createElement('script'); sc.src='body_'+key+'.js'; sc.onload=function(){ show(key); }; document.body.appendChild(sc); document.getElementById('nm').textContent='読み込み中…'; return; }
   if(cur) scene.remove(cur); cur=build(key); scene.add(cur); applyBones();
   document.getElementById('boneBox').style.display=cur.userData.skin?'block':'none';
   var c=CH.filter(function(x){ return x[0]===key; })[0]; document.getElementById('nm').textContent=c[1]; document.getElementById('ds').textContent=c[2]; document.getElementById('bd').style.display=c[3]?'inline-block':'none';
   [].forEach.call(document.querySelectorAll('#list button'),function(b){ b.setAttribute('aria-pressed',b.dataset.k===key?'true':'false'); });
 }
 var list=document.getElementById('list');
-CH.forEach(function(c){ if(!MDL[c[0]]) return; var b=document.createElement('button'); b.dataset.k=c[0]; b.innerHTML=c[1]+(c[3]?'<span class="new">NEW</span>':''); b.onclick=function(){ show(c[0]); }; list.appendChild(b); });
+CH.forEach(function(c){ if(!MDL[c[0]]&&NEWB.indexOf(c[0])<0) return; var b=document.createElement('button'); b.dataset.k=c[0]; b.innerHTML=c[1]+(c[3]?'<span class="new">NEW</span>':''); b.onclick=function(){ show(c[0]); }; list.appendChild(b); });
 function seg(id,items,on,cb){ var el=document.getElementById(id); items.forEach(function(it){ var b=document.createElement('button'); b.textContent=it[1]; b.dataset.v=it[0]; b.setAttribute('aria-pressed',it[0]===on?'true':'false');
   b.onclick=function(){ [].forEach.call(el.children,function(x){ x.setAttribute('aria-pressed','false'); }); b.setAttribute('aria-pressed','true'); cb(it[0]); }; el.appendChild(b); }); }
 seg('bones',[['off','かくす'],['on','骨を表示']],'off',function(v){ showBones=v==='on'; applyBones(); });
@@ -226,7 +228,7 @@ function loop(now){
   if(cur){ var tt=(now-t0)/1000; animate(cur.userData,tt); if(cur.userData.skin){ ['uparmL','uparmR','farmL','farmR','thighL','thighR','shinL','shinR','clavL','clavR','spine1','spine2','chest','neck','head','footL','footR','handL','handR'].forEach(function(n){ var b=cur.userData.by[n]; if(b) b.quaternion.setFromEuler(b.rotation); }); driveHelpers(cur.userData); } cur.rotation.y=pose==='twirl'?Math.sin(tt*2.6)*1.3:0; groundFeet(cur,cur.userData); stepSprings(cur,cur.userData,dt); }
   R.render(scene,cam);
 }
-resize(); show(typeof BODY!=='undefined'?'jiji_body':'jiji'); requestAnimationFrame(loop);
+resize(); show('jiji_body'); requestAnimationFrame(loop);
 })();
 </script>
 </body>
