@@ -57,7 +57,7 @@
    "body_max_ratio": 1.218,
    "body_max_stretch_m": 0.0035,
    "cloth_edges_over_2x": 0,
-   "cloth_max_ratio": 1.33,
+   "cloth_max_ratio": 1.364,
    "cloth_max_stretch_m": 0.0027,
    "foot_min_y_m": 0.0052,
    "foot_max_of_lowest_m": 0.0052

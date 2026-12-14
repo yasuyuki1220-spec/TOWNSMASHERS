@@ -176,7 +176,7 @@ class Body:
         b64 = lambda fmt, a: base64.b64encode(struct.pack('<%d%s' % (len(a), fmt), *a)).decode()
         out = dict(type='skin', s=S, joints=[dict(n=n, par=self.J[n]['par'], p=[round(c, 4) for c in self.J[n]['p']]) for n in self.order],
                    skin=dict(p=b64('h', [round(c / S * 32767) for c in P_]), n=b64('b', [round(max(-1, min(1, c)) * 127) for c in N_]), c=b64('B', C_), i=b64('H', I_ if CA[0] else I0), i0=b64('H', I0), si=b64('B', SI), sw=b64('B', SW)),
-                   cloth=None if not CA[0] else dict(p=b64('h', [round(c / S * 32767) for c in CA[0]]), n=b64('b', [round(max(-1, min(1, c)) * 127) for c in CA[1]]), c=b64('B', CA[2]), i=b64('H', CA[3]), si=b64('B', CA[4]), sw=b64('B', CA[5])),
+                   cloth=None if not CA[0] else dict(p=b64('h', [round(c / S * 32767) for c in CA[0]]), n=b64('b', [round(max(-1, min(1, c)) * 127) for c in CA[1]]), c=b64('B', CA[2]), i=b64('I' if max(CA[3]) > 65535 else 'H', CA[3]), wide=int(max(CA[3]) > 65535), si=b64('B', CA[4]), sw=b64('B', CA[5])),
                    parts={}, att={}, pos={}, springs=self.springs, helpers=[dict(n=h, src=src_, k=kk) for h, src_, kk in getattr(self, 'helpers', [])])
         for r in self.rigid:   # rigid parts: positions relative to their joint (eyes and lids pivot on the eye centre)
             jp = self.J[r['joint']]['p']; vs, fs = r['shape']; key = r['name']
@@ -886,6 +886,68 @@ def wear_scarf(b, COL=0x2f8a4a):
         b.cmesh(dark(COL, .8), tor(tuple(e + Vector((0, -.022, .004))), .026, .004, (0, 1, .2), 12, 3))
     b.cloth_src = None
 
+def wear_furoshiki(b, COL=0x6e4f7a, PAT=0xd8cde0, PATCH=0x5b5f73, seed=5):
+    """Faded, saggy furoshiki bundle slung on the back, corners twisted over the shoulders and knotted on the chest."""
+    R = random.Random(seed); b.cloth_src = ['chest']      # rides on one bone: no shearing
+    c = Vector((0, 1.12, -.25))
+    Bn = b.metaball([], COL, res=.011, cloth=True)
+    b.ellip(Bn, tuple(c), (.17, .135, .11)); b.ellip(Bn, tuple(c + Vector((0, -.07, -.015))), (.19, .095, .12))   # sags at the bottom
+    for i in range(9):   # lumpy contents
+        q = c + Vector((R.uniform(-.13, .13), R.uniform(-.09, .08), -R.uniform(.02, .06))); b.ball(Bn, tuple(q), R.uniform(.05, .075))
+    for i in range(14):  # creases where the old cloth gives way
+        q = c + Vector((R.uniform(-.16, .16), R.uniform(-.12, .1), -.12)); d = Vector((R.uniform(-1, 1), R.uniform(-1, 1), 0)).normalized() * R.uniform(.04, .09)
+        b.capsule(Bn, tuple(q - d), tuple(q + d), R.uniform(.004, .007), neg=True, st=3)
+    for s2 in (-1, 1):   # pull wrinkles fanning out from where the corners are tied
+        root = c + Vector((s2 * .1, .12, -.03))
+        for k in range(5):
+            a = math.radians(-90 + s2 * (-20 + k * 22)); d = Vector((math.cos(a), math.sin(a), 0))
+            b.capsule(Bn, tuple(root + d * .03 + Vector((0, 0, -.06))), tuple(root + d * (.1 + .02 * k) + Vector((0, 0, -.09))), .0065, neg=True, st=3)
+    # a loose corner hanging down at the bottom
+    Fl = b.metaball([], COL, res=.009, cloth=True)
+    b.capsule(Fl, tuple(c + Vector((.1, -.13, -.07))), tuple(c + Vector((.13, -.22, -.09))), .022, st=2)
+    b.ellip(Fl, tuple(c + Vector((.135, -.24, -.09))), (.03, .02, .012))
+    # corners twisted into ropes over the shoulders, down to the knot
+    knot = Vector((0, 1.14, .2))
+    for s in (-1, 1):
+        Rp = b.metaball([], COL, res=.009, cloth=True)
+        pts = [c + Vector((s * .1, .12, .02)), Vector((s * .1, 1.33, -.13)), Vector((s * .105, 1.415, -.06)), Vector((s * .11, 1.425, .02)),
+               Vector((s * .11, 1.36, .11)), Vector((s * .085, 1.24, .17)), knot + Vector((s * .03, .02, -.01))]
+        for a, e in zip(pts, pts[1:]): b.taper(Rp, a, e, .022, .02, 3)
+        for k in range(len(pts) - 1):   # twist grooves along the rope
+            m = pts[k].lerp(pts[k + 1], .5); d = (pts[k + 1] - pts[k]).normalized(); side = d.cross(Vector((0, 0, 1))).normalized() if abs(d.z) < .9 else Vector((1, 0, 0))
+            b.capsule(Rp, tuple(m + side * .022 - d * .012), tuple(m - side * .022 + d * .012), .004, neg=True, st=3)
+    Kn = b.metaball([], COL, res=.008, cloth=True)
+    b.ball(Kn, tuple(knot), .03); b.ball(Kn, tuple(knot + Vector((0, -.012, .012))), .024)
+    for s in (-1, 1):   # the knot's two ears, flopping
+        b.ellip(Kn, tuple(knot + Vector((s * .045, .015, .01))), (.035, .018, .01), Matrix.Rotation(s * .5, 3, 'Z').to_4x4())
+        b.ellip(Kn, tuple(knot + Vector((s * .03, -.05, .015))), (.016, .03, .009), Matrix.Rotation(-s * .25, 3, 'Z').to_4x4())
+    # faded arabesque swirls printed on the cloth, a patch with big stitches
+    tb = b.surface(Bn); al = lambda n: Vector((0, 0, 1)).rotation_difference(n).to_matrix().to_4x4()
+    def on(x, y):
+        h = tb.ray_cast(Vector((x, y, -1.0)), Vector((0, 0, 1)))
+        return None if h[0] is None else (Vector(h[0]), Vector(h[1]))
+    def line(pts, r, col):
+        pts = [tuple(p) for p in pts if p is not None]
+        for a2, e2 in zip(pts, pts[1:]): b.cmesh(col, cap(a2, e2, r, r, 5, 1))
+    for cx, cy, turn in ((-.1, 1.17, 1), (.07, 1.2, -1), (.03, 1.03, 1), (.12, 1.07, -1), (-.15, 1.02, -1), (.02, 1.27, 1)):
+        pts = []
+        for k in range(22):
+            a = turn * k * .42; r = .008 + k * .0024
+            q = on(cx + math.cos(a) * r, cy + math.sin(a) * r)
+            pts.append(q[0] + q[1] * .0015 if q else None)
+        line(pts, .0028, PAT)
+        for k in (8, 14, 20):   # little leaves on the vine
+            q = on(cx + math.cos(turn * k * .42) * (.008 + k * .0024) * 1.25, cy + math.sin(turn * k * .42) * (.008 + k * .0024) * 1.25)
+            if q: b.cmesh(PAT, ell(tuple(q[0] + q[1] * .0015), (.008, .0045, .0012), 10, 4, al(q[1]) @ Matrix.Rotation(turn * k * .42, 4, 'Z')))
+    q = on(-.075, 1.13)
+    if q:
+        from bl_lib import box
+        b.cmesh(PATCH, box(tuple(q[0] + q[1] * .003), (.06, .05, .004), al(q[1]) @ Matrix.Rotation(.12, 4, 'Z')))
+        for k in range(10):
+            a = k / 10 * 6.283; p0 = on(-.075 + max(-1, min(1, 1.4 * math.cos(a))) * .03, 1.13 + max(-1, min(1, 1.4 * math.sin(a))) * .025)
+            if p0: b.cmesh(0xe8dcc0, cap(tuple(p0[0] + p0[1] * .006 - Vector((.004, .003, 0))), tuple(p0[0] + p0[1] * .006 + Vector((.004, .003, 0))), .0016, .0016, 5, 1))
+    b.cloth_src = None
+
 def wear_backpack(b, COL=0x2f8a4a, TRIM=0xe8f0d8):
     """Small round rucksack riding on the chest bone, straps over the shoulders."""
     from bl_lib import box
@@ -911,7 +973,7 @@ def baba_body():
     wear_shirt(b, SHIRT=0x2f3f6a, dots=0xf2efe6, pocket=False)
     wear_shoes(b, SHOE=0x3a2e28, laces=False)
     wear_scarf(b)
-    wear_backpack(b)
+    wear_furoshiki(b)
     return b
 
 def jiji_wear(b, items):
