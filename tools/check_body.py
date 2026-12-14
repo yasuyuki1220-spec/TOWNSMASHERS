@@ -16,7 +16,7 @@ def geo(K):
     p = buf(K['p'], '<i2').reshape(-1, 3) * D['s'] / 32767; si = buf(K['si'], 'u1').reshape(-1, 4); sw = buf(K['sw'], 'u1').reshape(-1, 4) / 255
     return p, si, sw
 bp, bsi, bsw = geo(D['skin']); bi = buf(D['skin']['i'], '<u2').reshape(-1, 3)
-cl = D.get('cloth'); cp, csi, csw = geo(cl) if cl else (np.zeros((0, 3)), np.zeros((0, 4), int), np.zeros((0, 4))); ci = buf(cl['i'], '<u2').reshape(-1, 3) if cl else np.zeros((0, 3), int)
+cl = D.get('cloth'); cp, csi, csw = geo(cl) if cl else (np.zeros((0, 3)), np.zeros((0, 4), int), np.zeros((0, 4))); ci = buf(cl['i'], '<u4' if cl.get('wide') else '<u2').reshape(-1, 3) if cl else np.zeros((0, 3), int)
 def edges(T):
     e = np.concatenate([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]]); e.sort(1); return np.unique(e, axis=0)
 BE, CE = edges(bi), edges(ci)

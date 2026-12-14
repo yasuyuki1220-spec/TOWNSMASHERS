@@ -72,7 +72,7 @@ button .new{position:absolute;top:-6px;right:-4px;background:var(--accent);color
 (function(){
 "use strict";
 var NEWB=['jiji_body','baba_body'];
-var CH=[['jiji_body','新ジジイ','人体から作り直し・ズボン・シャツ・靴・カーディガン・ハンチング・杖',1],['baba_body','新ババア','人体から作り直し・パーマ髪とおだんご・メガネ・水玉ブラウス・スカーフ・リュック',1],['jiji','ジジイ','杖でゴツン・吹っ飛びにくい'],['baba','ババア','3連パンチ・回復1.6倍'],['salary','サラリーマン','カバンで殴る・投げが強い'],['career','キャリアウーマン','ハイヒールキック・足が速い'],
+var CH=[['jiji_body','新ジジイ','人体から作り直し・ズボン・シャツ・靴・カーディガン・ハンチング・杖',1],['baba_body','新ババア','人体から作り直し・パーマ髪とおだんご・メガネ・水玉ブラウス・スカーフ・風呂敷',1],['jiji','ジジイ','杖でゴツン・吹っ飛びにくい'],['baba','ババア','3連パンチ・回復1.6倍'],['salary','サラリーマン','カバンで殴る・投げが強い'],['career','キャリアウーマン','ハイヒールキック・足が速い'],
   ['monkey','サル','回避が連発できる'],['dog','犬','かみつき・とても速い'],['alien','宇宙人','光線銃・回避でワープ',1],['zombie','ゾンビ','かむと相手もゾンビに'],['dino','恐竜','しっぽでなぎ払い'],
   ['panda','パンダ','殴られないと回復'],['sumo','力士','張り手が速い'],['penguin','ペンギン','おなかすべり'],['robot','ロボット','ロケットパンチ'],['ghost','おばけ','すり抜け・おどかす'],['kid','園児','だだっこパンチ']];
 var cv=document.getElementById('cv'), stage=document.getElementById('stage');
@@ -98,7 +98,7 @@ function buildSkin(key){
     for(i=0;i<p.length;i++) pa[i]=p[i]*D.s/32767; for(i=0;i<n.length;i++) na[i]=n[i]/127;
     var si=buf(K.si,Uint8Array), sw=buf(K.sw,Uint8Array), sia=new Uint16Array(si.length), swa=new Float32Array(sw.length); for(i=0;i<si.length;i++){ sia[i]=si[i]; swa[i]=sw[i]/255; }
     var g=new THREE.BufferGeometry(); g.setAttribute('position',new THREE.BufferAttribute(pa,3)); g.setAttribute('normal',new THREE.BufferAttribute(na,3)); g.setAttribute('color',new THREE.BufferAttribute(buf(K.c,Uint8Array),3,true));
-    g.setAttribute('skinIndex',new THREE.BufferAttribute(sia,4)); g.setAttribute('skinWeight',new THREE.BufferAttribute(swa,4)); g.setIndex(new THREE.BufferAttribute(buf(K.i,Uint16Array),1)); return g; }
+    g.setAttribute('skinIndex',new THREE.BufferAttribute(sia,4)); g.setAttribute('skinWeight',new THREE.BufferAttribute(swa,4)); g.setIndex(new THREE.BufferAttribute(buf(K.i,K.wide?Uint32Array:Uint16Array),1)); return g; }
   var g=skinGeo(D.skin), mat=new THREE.MeshLambertMaterial({vertexColors:true,skinning:true}), mesh=new THREE.SkinnedMesh(g,mat); mesh.castShadow=true; mesh.frustumCulled=false;
   var idxDressed=g.index, idxAll=D.skin.i0?new THREE.BufferAttribute(buf(D.skin.i0,Uint16Array),1):g.index;
   mesh.add(bones[0]); body.add(mesh); outer.updateMatrixWorld(true); var skel=new THREE.Skeleton(bones); mesh.bind(skel);
