@@ -201,6 +201,33 @@ class Body:
                 d = dl[self.order.index(r['joint'])]; vs, fs = r['shape']; r['shape'] = ([tuple(Vector(v) + d) for v in vs], fs)
             for k, pv in list(self.pivots.items()): self.pivots[k] = tuple(Vector(pv) + dl[self.order.index('head')])
         assert len(P_) // 3 < 65536, len(P_) // 3
+        h = getattr(self, 'heel', 0.0)
+        if h:
+            # High heels: each foot pivots up about the ball of the foot (toes stay on the floor) and everything
+            # above the ankle rises with it. Skin, clothes, joints and rigid parts all follow, blended by weight.
+            frames = {L: heel_frame(self, L, h) for L in 'LR'}
+            d = frames['L'][2]
+            def xf(j, p):
+                n = self.order[j]
+                if n.startswith('toes'): return Vector(p)
+                if n.startswith('foot'): Rm, T, _ = frames[n[-1]]; return Rm @ (Vector(p) - T) + T
+                return Vector(p) + d
+            def rot(j):
+                n = self.order[j]; return frames[n[-1]][0] if n.startswith('foot') else Matrix.Identity(3)
+            def lift(Pa, Na, Si, Sw):
+                for v in range(len(Pa) // 3):
+                    p = Vector(Pa[v * 3:v * 3 + 3]); nn = Vector(Na[v * 3:v * 3 + 3]); acc = Vector(); an = Vector(); tot = 0
+                    for j, w in zip(Si[v * 4:v * 4 + 4], Sw[v * 4:v * 4 + 4]):
+                        if not w: continue
+                        acc += xf(j, p) * w; an += (rot(j) @ nn) * w; tot += w
+                    if tot: Pa[v * 3:v * 3 + 3] = list(acc / tot); Na[v * 3:v * 3 + 3] = list(an.normalized())
+            lift(P_, N_, SI, SW)
+            if CA[0]: lift(CA[0], CA[1], CA[4], CA[5])
+            newJ = {n: tuple(xf(i, self.J[n]['p'])) for i, n in enumerate(self.order)}
+            for r in self.rigid:
+                dj = Vector(newJ[r['joint']]) - Vector(self.J[r['joint']]['p']); vs, fs = r['shape']; r['shape'] = ([tuple(Vector(v) + dj) for v in vs], fs)
+            for k2, pv in list(self.pivots.items()): self.pivots[k2] = tuple(Vector(pv) + d)
+            for n in self.order: self.J[n]['p'] = newJ[n]
         S = math.ceil(max(abs(c) for c in P_ + CA[0]) * 1.1 * 2) / 2
         b64 = lambda fmt, a: base64.b64encode(struct.pack('<%d%s' % (len(a), fmt), *a)).decode()
         out = dict(type='skin', s=S, joints=[dict(n=n, par=self.J[n]['par'], p=[round(c, 4) for c in self.J[n]['p']]) for n in self.order],
@@ -300,7 +327,7 @@ def head_piece(b, hc, hk, skin, lip=0xc98a78, iris=0x6b4a32, old=True):
 
 def dark(c, f=.8): return (int((c >> 16 & 255) * f) << 16) | (int((c >> 8 & 255) * f) << 8) | int((c & 255) * f)
 
-def human(name, H=1.0, skin=0xf0c4a0, under=0x4a5260, belly=1.0, hunch=.0, head=1.0, bust=0.0, lip=0xc98a78, iris=0x6b4a32):
+def human(name, H=1.0, skin=0xf0c4a0, under=0x4a5260, belly=1.0, hunch=.0, head=1.0, bust=0.0, lip=0xc98a78, iris=0x6b4a32, legcol=None):
     """Generic adult body. Coordinates in metres, feet at y=0, facing +z, arms hanging at the sides."""
     b = Body(name); k = H
     J = lambda x, y, z: (x * k, y * k, z * k)
@@ -322,7 +349,7 @@ def human(name, H=1.0, skin=0xf0c4a0, under=0x4a5260, belly=1.0, hunch=.0, head=
         # the shoulder and armpit shares the rotation instead of being torn between chest and arm
         up_, fa_ = Vector(J(s * .19, 1.35, -.02)), Vector(J(s * .215, 1.08, -.03))
         b.joint('shh' + L, 'clav' + L, tuple(up_), end=tuple(up_ + (fa_ - up_) * .3)); b.helpers = getattr(b, 'helpers', []) + [('shh' + L, 'uparm' + L, .5)]
-    under_c = lambda v: under if (.8 * k < v[1] < .975 * k) else skin
+    under_c = lambda v: under if (.8 * k < v[1] < .975 * k) else (legcol if legcol and v[1] < .8 * k else skin)
     # trunk + head
     def trunk_bones(pv):   # the torso only listens to the arms near the shoulders and to the thighs near the hips
         out = ['hips', 'spine1', 'spine2', 'chest', 'neck', 'head', 'clavL', 'clavR']
@@ -1185,6 +1212,139 @@ def salary_body():
     briefcase(b)
     return b
 
+def heel_frame(b, L, h):
+    """Rotation about the ball of the foot that lifts the ankle by h; returns (R, pivot, ankle shift)."""
+    F, T = Vector(b.J['foot' + L]['p']), Vector(b.J['toes' + L]['p']); v = F - T
+    Lv = math.hypot(v.y, v.z); a0 = math.atan2(v.y, -v.z); a1 = math.asin(min(.99, (v.y + h) / Lv))
+    Rm = Matrix.Rotation(-(a1 - a0), 3, 'X')
+    if (Rm @ v).y < v.y: Rm = Matrix.Rotation(a1 - a0, 3, 'X')
+    return Rm, T, Rm @ v + T - F
+
+def wear_pumps(b, COL=0xc02a2a, SOLE=0x3a1010):
+    """Pointed court shoes with a slim stiletto that reaches the floor once the heels are raised."""
+    h = b.heel
+    for L, s in (('L', -1), ('R', 1)):
+        x = s * .1; b.cloth_src = ['foot' + L, 'toes' + L]
+        U = b.metaball([], COL, res=.009, cloth=True)
+        b.ellip(U, (x, .04, .05), (.052, .04, .112)); b.ball(U, (x, .046, -.03), .046)
+        b.ellip(U, (x, .03, .17), (.043, .024, .085)); b.ellip(U, (x, .027, .23), (.02, .016, .04))   # pointed toe
+        b.ellip(U, (x, .092, .05), (.05, .04, .085), neg=True, st=3)                                      # low-cut opening
+        b.capsule(U, (x, .1, -.03), (x, .2, -.03), .038, neg=True, st=3)
+        So = b.metaball([], SOLE, res=.009, cloth=True)
+        b.ellip(So, (x, .004, .09), (.05, .005, .16))
+        # stiletto: drawn in final (heeled) space under the heel, mapped back into the flat foot's frame
+        Rm, T, _ = heel_frame(b, L, h); inv = Rm.inverted(); b.cloth_src = ['foot' + L]
+        top = Rm @ (Vector((x, .004, -.045)) - T) + T
+        fl = lambda p: tuple(inv @ (Vector(p) - T) + T)
+        St = b.metaball([], SOLE, res=.006, cloth=True)
+        for k in range(5):
+            t0, t1 = k / 5, (k + 1) / 5; p0 = top.lerp(Vector((top.x, .0, top.z - .01)), t0); p1 = top.lerp(Vector((top.x, .0, top.z - .01)), t1)
+            b.capsule(St, fl(p0), fl(p1), .013 - .007 * (k + .5) / 5)
+        b.ellip(St, fl(top + Vector((0, .004, .008))), (.03, .008, .035))
+    b.cloth_src = None
+
+def wear_skirt(b, COL=0x2a2a34, hem=.57):
+    """Knee-length pencil skirt with a waistband and a back slit."""
+    b.cloth_src = ['hips', 'spine1', 'thighL', 'thighR']
+    Sk = b.metaball([], COL, res=.012, cloth=True)
+    def skirt_mix(pv):   # smooth hips -> thighs blend, split softly left/right: no seam between the legs
+        a = max(0., min(1., (.86 - pv.y) / .3)) * .55
+        wl = max(0., min(1., .5 - pv.x / .16))
+        if pv.y > .95: return [('hips', .7), ('spine1', .3)]
+        return [('hips', 1 - a), ('thighL', a * wl), ('thighR', a * (1 - wl))]
+    Sk['mix'] = skirt_mix
+    bf = (.15 + .05 * b.belly) / .22
+    b.ellip(Sk, (0, .95, .02 * bf), (.178, .1, .16 * bf)); b.ellip(Sk, (0, .88, -.01), (.185, .09, .145))
+    for s in (-1, 1): b.ball(Sk, (s * .066, .86, -.062), .1)
+    b.ellip(Sk, (0, .74, -.01), (.188, .2, .135)); b.ellip(Sk, (0, .6, -.005), (.17, .08, .118))
+    b.ellip(Sk, (0, 1.26, .02), (.42, .25, .42), neg=True, st=4)              # waist
+    b.ellip(Sk, (0, hem - .25, 0), (.42, .25, .42), neg=True, st=4)           # hem
+    b.capsule(Sk, (0, hem - .02, -.14), (0, hem + .1, -.14), .012, neg=True, st=3)   # back slit
+    tb = b.surface(Sk)
+    def ring(y):
+        out = []
+        for a in range(0, 361, 10):
+            r = math.radians(a); o = Vector((math.sin(r) * .6, y, math.cos(r) * .6)); hh = tb.ray_cast(o, (Vector((0, y, 0)) - o).normalized())
+            if hh[0] is not None: out.append(tuple(Vector(hh[0]) + Vector(hh[1]) * .003))
+        return out
+    b.cloth_src = ['hips', 'spine1']
+    pts = ring(.985)
+    for a2, e2 in zip(pts, pts[1:]): b.cmesh(dark(COL, .8), cap(a2, e2, .009, .009, 6, 1))
+    b.cloth_src = None
+
+def bob_hair(b, cols, end=-.2, part=-.05, seed=31, hairline=.42):
+    """Chin-length bob with side-swept bangs, strands falling from the crown over a dark under-layer."""
+    hk = b.hk; RAD = b.RAD; C, near, keep, front = head_tools(b); R = random.Random(seed)
+    def inside(v):
+        d = (Vector(v) - C); el = math.asin(max(-1, min(1, d.y / d.length))); az = math.atan2(d.x, d.z)
+        if abs(az) < 1.3: return el > hairline + .12 * (abs(az) / 1.3) ** 2
+        return el > -.2
+    sh_v, sh_f = ell(tuple(C), (RAD.x * 1.07, RAD.y * 1.07, RAD.z * 1.07), 44, 26)
+    keepf = [f for f in sh_f if all(inside(sh_v[i]) for i in f)]
+    sh_v = [tuple((lambda ln: ln[0] + ln[1] * .006 * hk)(near(Vector(v)))) for v in sh_v]
+    b.part('head', cols[0], (sh_v, keepf), 'hair')
+    endy = C.y + end * hk; buckets = {c: [] for c in cols}
+    def shell(pad):   # keep strands outside the head and a cylinder round the neck
+        kh = keep(pad)
+        def f(p):
+            p = kh(p); q = Vector((p.x, 0, p.z - C.z)); rr = .075 * hk
+            if p.y < C.y - .1 * hk and q.length < rr: p = Vector((0, p.y, C.z)) + q.normalized() * rr
+            return p
+        return f
+    neckf = shell(.006 * hk)
+    def strand(root, d, L, layer, brow=None, steps=10):
+        p = Vector(root); pts = [tuple(p)]; st = L / steps
+        for k in range(steps):
+            p = p + d * st
+            if p.y > C.y - .03 * hk:            # lie on the head
+                loc, n = near(p); p = loc + n * layer
+                d = (d + Vector((0, -.25, 0))); d = (d - n * n.dot(d)).normalized()
+            else:                               # fall freely, kept clear of the neck; ends turn under
+                d = (d + Vector((0, -.5, 0))).normalized(); p = neckf(p)
+                if k >= steps - 2: q = Vector((-(p.x - C.x), 0, -(p.z - C.z))); d = (d + q.normalized() * .6).normalized() if q.length > 1e-4 else d
+            fx = p.x - C.x
+            if p.z - C.z > .05 * hk and abs(fx) < .13 * hk and p.y < C.y + .075 * hk and brow is None:   # keep the face clear: part like curtains
+                p = Vector((math.copysign(.13 * hk, fx if abs(fx) > 1e-4 else 1), p.y, p.z)); p = neckf(keep(layer)(p)); d = Vector((math.copysign(.3, fx), -1, -.2)).normalized()
+            if brow is not None and p.y < brow: break
+            if p.y < endy: break
+            pts.append(tuple(p))
+        return pts if len(pts) > 2 else None
+    for i in range(10000):
+        az = R.uniform(-math.pi, math.pi); el = R.uniform(-.2, 1.5)
+        d0 = Vector((math.cos(el) * math.sin(az) * RAD.x, math.sin(el) * RAD.y, math.cos(el) * math.cos(az) * RAD.z))
+        if not inside(C + d0): continue
+        loc, n = near(C + d0); layer = R.uniform(.004, .016) * hk
+        if abs(az) < 1.0 and el < 1.0:       # bangs: swept sideways across the forehead, stop above the brows
+            sd = Vector((1 if loc.x > part * hk else -1, 0, 0)); t = sd * 1.0 + Vector((0, -.45, 0))
+            ln = strand(loc + n * layer, (t - n * n.dot(t)).normalized(), R.uniform(.08, .14) * hk, layer, brow=C.y + .082 * hk)
+        else:
+            out = Vector((loc.x - C.x, 0, loc.z - C.z)); out = out.normalized() if out.length > 1e-4 else Vector((0, 0, -1))
+            t = Vector((0, -1, 0)) + out * .1
+            if abs(az) < 1.3: t = Vector((math.copysign(.9, loc.x - part * hk), -.4, -.7))   # front of the crown: combed back and to the side
+            ln = strand(loc + n * layer, (t - n * n.dot(t)).normalized(), (loc.y - endy) * 1.6 + .02 * hk, layer)
+        if ln: buckets[R.choice(cols)].append(ln)
+    for c, ls in buckets.items():
+        if ls: b.part('head', c, strands_mesh(ls, .0014 * hk), 'hair')
+
+def earrings(b, col=0xe8c55a):
+    hk = b.hk
+    for e in b.ears:
+        c = Vector(e) + Vector((0, -.045 * hk, .008 * hk))
+        b.part('head', col, ell(tuple(c), .009 * hk, 10, 6), 'earring')
+        b.part('head', col, tor(tuple(c + Vector((0, .012 * hk, 0))), .004 * hk, .0012 * hk, (1, 0, 0), 8, 3), 'earring')
+
+def career_body():
+    b = human('career_body', 1.0, skin=0xf5d3b3, under=0x2a2a34, belly=-.4, head=1.18, bust=.9, lip=0xc4505a, iris=0x4a3020, legcol=0xd8b49a)
+    b.slim = .86; b.heel = .05
+    bob_hair(b, (0x4a2c1a, 0x55331e, 0x3e2414, 0x60402a))
+    brows(b, 0x3a2418, n=150, lift=.006, thick=.7)
+    earrings(b)
+    wear_shirt(b, SHIRT=0xf8f6f2, pocket=False)
+    wear_skirt(b)
+    wear_pumps(b)
+    wear_jacket(b, COL=0x8a8a94, SQUARE=0xc8303a)
+    return b
+
 def jiji_wear(b, items):
     if 'pants' in items: wear_pants(b)
     if 'shirt' in items: wear_shirt(b)
@@ -1200,6 +1360,6 @@ def preview(b, prefix):
 
 if __name__ == '__main__':
     name = sys.argv[1]; out = sys.argv[2]
-    b = {'jiji': jiji_body, 'baba': baba_body, 'salary': salary_body}[name]()
+    b = {'jiji': jiji_body, 'baba': baba_body, 'salary': salary_body, 'career': career_body}[name]()
     D = b.build()
     if out != '-': open(out, 'w').write('var BODY=window.BODY||{};BODY[' + json.dumps(name + '_body') + ']=' + json.dumps(D, separators=(',', ':')) + ';\n')
