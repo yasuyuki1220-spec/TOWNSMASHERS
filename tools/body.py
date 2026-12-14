@@ -171,6 +171,35 @@ class Body:
                     if t.ray_cast(v, n, .2)[0] is not None: hidden[i] = True; break
         I0 = list(I_); I_ = [x for k in range(0, len(I0), 3) for x in I0[k:k + 3] if not (hidden[I0[k]] and hidden[I0[k + 1]] and hidden[I0[k + 2]])]
         self.cloth_arr = CA; self.i_all = I0
+        f = getattr(self, 'slim', 1.0)
+        if f != 1.0:
+            # Slimmer build: squeeze the torso, limbs and clothes towards the centre line (x and z). The head, hands
+            # and feet keep their shape and only travel with their joint, so faces, fingers and shoes stay true.
+            kids = {}
+            for n in self.order: kids.setdefault(self.J[n]['par'], []).append(n)
+            keep = set()
+            def mark(n):
+                keep.add(n)
+                for k in kids.get(n, []): mark(k)
+            for n in self.order:
+                if n == 'head' or n.startswith('hand') or n.startswith('foot'): mark(n)
+            sq = lambda v: (v[0] * f, v[1], v[2] * f)
+            old = {n: self.J[n]['p'] for n in self.order}
+            for n in self.order: self.J[n]['p'] = sq(old[n])
+            dl = [Vector(self.J[n]['p']) - Vector(old[n]) for n in self.order]; kp = [n in keep for n in self.order]
+            def squeeze(Pa, Na, Si, Sw):
+                for v in range(len(Pa) // 3):
+                    p = Vector(Pa[v * 3:v * 3 + 3]); acc = Vector(); tot = 0
+                    for j, w in zip(Si[v * 4:v * 4 + 4], Sw[v * 4:v * 4 + 4]):
+                        if not w: continue
+                        acc += (p + dl[j] if kp[j] else Vector(sq(p))) * w; tot += w
+                    q = acc / tot if tot else Vector(sq(p)); Pa[v * 3:v * 3 + 3] = list(q)
+                    n = Vector((Na[v * 3] / f, Na[v * 3 + 1], Na[v * 3 + 2] / f)).normalized(); Na[v * 3:v * 3 + 3] = list(n)
+            squeeze(P_, N_, SI, SW)
+            if CA[0]: squeeze(CA[0], CA[1], CA[4], CA[5])
+            for r in self.rigid:   # rigid parts ride their joint
+                d = dl[self.order.index(r['joint'])]; vs, fs = r['shape']; r['shape'] = ([tuple(Vector(v) + d) for v in vs], fs)
+            for k, pv in list(self.pivots.items()): self.pivots[k] = tuple(Vector(pv) + dl[self.order.index('head')])
         assert len(P_) // 3 < 65536, len(P_) // 3
         S = math.ceil(max(abs(c) for c in P_ + CA[0]) * 1.1 * 2) / 2
         b64 = lambda fmt, a: base64.b64encode(struct.pack('<%d%s' % (len(a), fmt), *a)).decode()
@@ -538,7 +567,8 @@ def wear_pants(b, PANTS=0x6a5440, BELT=0x3a2a1e, GOLD=0xe8c55a):
         return []
     b.cloth_src = ['hips', 'spine1', 'thighL', 'thighR']
     Tr = b.metaball([], PANTS, res=.013, cloth=True)
-    b.ellip(Tr, (0, .94, .035), (.188, .11, .2)); b.ellip(Tr, (0, .885, -.02), (.18, .085, .16))
+    bf = (.15 + .05 * getattr(b, 'belly', 1.4)) / .22   # 1.0 for Grandpa's belly, smaller for a flat one
+    b.ellip(Tr, (0, .94, .035 * bf), (.188, .11, .2 * bf)); b.ellip(Tr, (0, .885, -.02), (.18, .085, .16))
     for s in (-1, 1): b.ball(Tr, (s * .066, .875, -.065), .1)
     b.capsule(Tr, (0, .80, .0), (0, .7, .0), .05, neg=True, st=3)
     b.ellip(Tr, (0, WAIST + .26, .02), (.42, .25, .42), neg=True, st=4)          # cut the top off at the waist
@@ -602,8 +632,9 @@ def wear_shirt(b, SHIRT=0xf4f2ec, dots=None, pocket=True):
     b.ellip(Sh, (0, 1.1, -.03), (.148 + E, .12 + E, .1 + E))
     b.ellip(Sh, (0, 1.245, -.012), (.172 + E, .13 + E, .118 + E))
     b.ellip(Sh, (0, 1.2, .07), (.13 + E, .08 + E, .06 + E))
-    b.ellip(Sh, (0, .955, .03), (.176, .07, .185))                       # tucked part, hidden by the trousers
-    b.ellip(Sh, (0, .995, .035), (.18, .035, .2))                        # a little blousing over the belt
+    bf = (.15 + .05 * b.belly) / .22
+    b.ellip(Sh, (0, .955, .03 * bf), (.176, .07, .185 * bf))                       # tucked part, hidden by the trousers
+    b.ellip(Sh, (0, .995, .035 * bf), (.18, .035, .2 * bf))                        # a little blousing over the belt
     for s in (-1, 1):
         b.ellip(Sh, (s * .09, 1.365, -.02), (.085 + E, .042 + E, .06 + E))   # over the traps
         b.ellip(Sh, (s * .085, 1.27, .06), (.075 + E, .06 + E, .04 + E))      # over the pecs
@@ -1071,7 +1102,8 @@ def wear_jacket(b, COL=0x24304a, LINING=0x8a2a2a, SQUARE=0xf2f2f2):
     b.ellip(Jk, (0, 1.03, bz + .002), (.158 + E, .14 + E, brz + E + .004))
     for c, r in b.bust: b.ball(Jk, c, r + E)
     b.ellip(Jk, (0, 1.1, -.03), (.148 + E, .12 + E, .1 + E)); b.ellip(Jk, (0, 1.245, -.012), (.172 + E + .006, .13 + E, .118 + E))
-    b.ellip(Jk, (0, 1.2, .07), (.13 + E, .08 + E, .06 + E)); b.ellip(Jk, (0, .9, .02), (.205, .09, .215)); b.ellip(Jk, (0, .985, .035), (.205, .07, .235))
+    bf = (.15 + .05 * b.belly) / .22
+    b.ellip(Jk, (0, 1.2, .07), (.13 + E, .08 + E, .06 + E)); b.ellip(Jk, (0, .9, .02 * bf), (.205, .09, .215 * bf)); b.ellip(Jk, (0, .985, .035 * bf), (.205, .07, .235 * bf))
     for s in (-1, 1):
         b.ellip(Jk, (s * .095, 1.365, -.02), (.09 + E, .042 + E, .06 + E))     # padded shoulders
         b.ellip(Jk, (s * .085, 1.27, .06), (.075 + E, .06 + E, .04 + E)); b.ball(Jk, (s * .066, .87, -.065), .108)
@@ -1140,7 +1172,8 @@ def briefcase(b, COL=0x5a3a1c, TRIM=0xe8c55a):
     b.part('handR', dark(COL, .7), box(tuple(c + Vector((0, -.129, 0))), (.09, .006, .365)), 'case')
 
 def salary_body():
-    b = human('salary_body', 1.0, skin=0xf1c9a5, under=0x40485a, belly=.95, head=1.2, lip=0xc08a7a, iris=0x3a2a20)
+    b = human('salary_body', 1.0, skin=0xf1c9a5, under=0x40485a, belly=-.5, head=1.2, lip=0xc08a7a, iris=0x3a2a20)
+    b.slim = .8   # a thin office worker
     short_hair(b, (0x1a1612, 0x241e18, 0x120e0b, 0x2e2620))
     brows(b, 0x1a1612)
     glasses(b, col=0x22252e, rect=True)
