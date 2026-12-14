@@ -102,5 +102,57 @@
    "foot_min_y_m": 0.0052,
    "foot_max_of_lowest_m": 0.0052
   }
+ },
+ "salary_body": {
+  "idle": {
+   "body_edges_over_2x": 0,
+   "body_max_ratio": 1.218,
+   "body_max_stretch_m": 0.0035,
+   "cloth_edges_over_2x": 2,
+   "cloth_max_ratio": 2.078,
+   "cloth_max_stretch_m": 0.0098,
+   "foot_min_y_m": 0.0052,
+   "foot_max_of_lowest_m": 0.0052
+  },
+  "walk": {
+   "body_edges_over_2x": 0,
+   "body_max_ratio": 1.713,
+   "body_max_stretch_m": 0.0128,
+   "cloth_edges_over_2x": 10,
+   "cloth_max_ratio": 2.266,
+   "cloth_max_stretch_m": 0.0116,
+   "foot_min_y_m": -0.0013,
+   "foot_max_of_lowest_m": 0.007
+  },
+  "twirl": {
+   "body_edges_over_2x": 0,
+   "body_max_ratio": 1.713,
+   "body_max_stretch_m": 0.0128,
+   "cloth_edges_over_2x": 10,
+   "cloth_max_ratio": 2.266,
+   "cloth_max_stretch_m": 0.0116,
+   "foot_min_y_m": -0.0013,
+   "foot_max_of_lowest_m": 0.007
+  },
+  "attack": {
+   "body_edges_over_2x": 0,
+   "body_max_ratio": 1.339,
+   "body_max_stretch_m": 0.0089,
+   "cloth_edges_over_2x": 36,
+   "cloth_max_ratio": 3.326,
+   "cloth_max_stretch_m": 0.0226,
+   "foot_min_y_m": 0.0052,
+   "foot_max_of_lowest_m": 0.0052
+  },
+  "hands": {
+   "body_edges_over_2x": 0,
+   "body_max_ratio": 1.34,
+   "body_max_stretch_m": 0.0088,
+   "cloth_edges_over_2x": 18,
+   "cloth_max_ratio": 3.369,
+   "cloth_max_stretch_m": 0.0209,
+   "foot_min_y_m": 0.0052,
+   "foot_max_of_lowest_m": 0.0052
+  }
  }
 }
